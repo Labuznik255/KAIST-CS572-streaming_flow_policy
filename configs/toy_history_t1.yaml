@@ -1,0 +1,23 @@
+task: T1
+method: history
+L: 33
+n_train_steps: 4000
+batch_size: 256
+lr: 0.001
+min_lr: 0.00001
+jitter_std: 0.0
+integrator: rk4
+n_eval: 500
+title_suffix: "m=3, relative"
+method_kwargs:
+  history_len: 3
+  representation: relative
+  noise_ratio: 0.75
+  noise_decay: false
+  dropout_p: 0.1
+  dropout_mode: copy_current
+  k: 5.0
+  sigma0: 0.08
+  hidden_dim: 256
+  num_layers: 3
+  time_emb_dim: 64
