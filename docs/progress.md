@@ -23,13 +23,13 @@ Branch: `m1-m4` (scoped strictly to M1–M4; stopped after M4 per instructions).
 - [x] `tests/test_interpolation.py` (all SPEC §3.4 checks) passes + baseline regression passes with `torch.equal` (14 passed in 1.01s)
 
 ### M2 — Toy Baseline
-- [ ] `toy/datasets.py` (T1 zero-vel S/Ƨ, T1-sin, T2 2D X-crossing, optional T3, jitter helper)
-- [ ] `toy/models.py` (3×256 MLP, Mish, sinusoidal time embedding dim 64)
-- [ ] `toy/methods/baseline.py` (1st-order SFP)
-- [ ] `toy/train.py`, `toy/evaluate.py` (all 6 metrics from SPEC §6.3), `toy/plots.py` (4-panel Fig. 4 style)
-- [ ] YAML configs in `configs/`
-- [ ] Baseline reproduces Fig. 4 (Ɛ/3 on T1, `>`/`<` on T2, crossing fidelity ≈ 0 ≤ 0.1, marginals match) across ≥ 3 seeds
-- [ ] Figures saved to `docs/results/toy_baseline_T1.png` and `docs/results/toy_baseline_T2.png`
+- [x] `toy/datasets.py` (T1 zero-vel S/Ƨ, T1-sin, T2 2D X-crossing, optional T3, jitter helper)
+- [x] `toy/models.py` (3×256 MLP, Mish, sinusoidal time embedding dim 64, `scale=100.0`)
+- [x] `toy/methods/baseline.py` (1st-order SFP)
+- [x] `toy/train.py`, `toy/evaluate.py` (all 6 metrics from SPEC §6.3), `toy/plots.py` (4-panel Fig. 4 style)
+- [x] YAML configs in `configs/` (`toy_baseline_t1.yaml`, `toy_baseline_t1_sin.yaml`, `toy_baseline_t2.yaml`)
+- [x] Baseline reproduces Fig. 4 (T1 crossing fidelity `0.0013 +/- 0.0009`, clean W1 `0.0645 +/- 0.0237`; T2 crossing fidelity `0.0000 +/- 0.0000`, clean W1 `0.0705 +/- 0.0012` across seeds `[0, 1, 2]`)
+- [x] Figures saved to `docs/results/toy_baseline_T1.png`, `docs/results/toy_baseline_T2.png`, and `docs/results/toy_baseline_T1_sin.png`
 
 ### M3 — Method B (Phase-Space PD-CFM) on Toy
 - [ ] `toy/methods/phase_space.py` (`sample_pd_cfm_inputs_and_targets`, coupled RK4 via `ode_step`, `sfp_velocity_scale`, `sfp_accel_scale`, §5.5 toy initialization)

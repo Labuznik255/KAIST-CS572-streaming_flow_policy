@@ -1,0 +1,16 @@
+task: T2
+method: baseline
+L: 33
+n_train_steps: 4000
+batch_size: 256
+lr: 0.001
+min_lr: 0.00001
+jitter_std: 0.0
+integrator: rk4
+n_eval: 500
+method_kwargs:
+  k: 5.0
+  sigma0: 0.08
+  hidden_dim: 256
+  num_layers: 3
+  time_emb_dim: 64
