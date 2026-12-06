@@ -147,3 +147,164 @@ def test_history_dropout_rate_and_values():
     m_zeros = HistoryToyMethod(action_dim=1, history_len=2, representation="relative", dropout_p=0.1, dropout_mode="zeros")
     in_z, mask_z = m_zeros.build_training_inputs(tpl, t, cur, generator=gen_z)
     assert torch.equal(in_z[mask_z, 1:], torch.zeros(mask_z.sum(), 2))
+
+
+def test_lerobot_model_m0_bit_for_bit_parity():
+    from tests.test_baseline_regression import _load_modeling
+
+    mod, StreamingFlowConfig, PolicyFeature = _load_modeling()
+    common = dict(
+        input_features={"observation.state": PolicyFeature("STATE", (4,))},
+        output_features={"action": PolicyFeature("ACTION", (2,))},
+        n_obs_steps=2,
+        chunk_size=16,
+        n_action_steps=8,
+        down_dims=(32, 64),
+        kernel_size=3,
+        n_groups=4,
+        embedding_dim=32,
+        use_previous_action_alignment=True,
+    )
+    torch.manual_seed(123)
+    cfg_base = StreamingFlowConfig(sfp_method="baseline", **common)
+    m_base = mod.StreamingFlowModel(cfg_base)
+
+    torch.manual_seed(123)
+    cfg_h0 = StreamingFlowConfig(sfp_method="history", sfp_history_len=0, **common)
+    m_h0 = mod.StreamingFlowModel(cfg_h0)
+
+    batch = {"observation.state": torch.randn(3, 2, 4), "action": torch.randn(3, 16, 2)}
+    m_base.eval()
+    m_h0.eval()
+    with torch.no_grad():
+        c1, f1, _ = m_base.integrate_actions(batch)
+        c2, f2, _ = m_h0.integrate_actions(batch)
+    assert torch.equal(c1, c2)
+    assert torch.equal(f1, f2)
+
+    m_base.train()
+    m_h0.train()
+    torch.manual_seed(999)
+    l1, _ = m_base.compute_loss(batch)
+    torch.manual_seed(999)
+    l2, _ = m_h0.compute_loss(batch)
+    assert torch.equal(l1, l2)
+
+
+@pytest.mark.parametrize("repr_mode,mult", [("absolute", 1), ("relative", 1), ("both", 2)])
+@pytest.mark.parametrize("cond_mode", ["dynamic", "static"])
+def test_lerobot_unet_dimensions_and_prechunk_indices(repr_mode, mult, cond_mode):
+    from tests.test_baseline_regression import _load_modeling
+
+    mod, StreamingFlowConfig, PolicyFeature = _load_modeling()
+    action_dim = 2
+    m_len = 2
+    cfg = StreamingFlowConfig(
+        input_features={"observation.state": PolicyFeature("STATE", (4,))},
+        output_features={"action": PolicyFeature("ACTION", (action_dim,))},
+        n_obs_steps=2,
+        chunk_size=16,
+        n_action_steps=8,
+        down_dims=(32, 64),
+        kernel_size=3,
+        n_groups=4,
+        embedding_dim=32,
+        sfp_method="history",
+        sfp_history_len=m_len,
+        sfp_history_repr=repr_mode,
+        sfp_history_cond_mode=cond_mode,
+        sfp_history_use_past_actions=True,
+        do_mask_loss_for_padding=True,
+    )
+    assert cfg.action_delta_indices == list(range(-3, 15))
+    model = mod.StreamingFlowModel(cfg)
+    assert model.velocity_model.history_len == m_len
+    expected_in = action_dim + (mult * m_len * action_dim if cond_mode == "dynamic" else 0)
+    assert model.velocity_model.input_dim == expected_in
+
+    # Episode-start pre-chunk padding (action_is_pad=True on pre-chunk slots) must NOT mask out valid future chunks.
+    is_pad = torch.zeros(3, 18, dtype=torch.bool)
+    is_pad[:, :m_len] = True
+    batch = {
+        "observation.state": torch.randn(3, 2, 4),
+        "action": torch.randn(3, 18, action_dim),
+        "action_is_pad": is_pad,
+    }
+    loss, out_dict = model.compute_loss(batch)
+    assert loss.item() > 0.0
+    assert "history_dropout_frac" in out_dict
+    assert "sigma_hist" in out_dict
+
+
+def test_lerobot_policy_off_by_one_deque_and_rk4_buffer_invariance():
+    from tests.test_baseline_regression import _load_modeling
+
+    mod, StreamingFlowConfig, PolicyFeature = _load_modeling()
+    cfg = StreamingFlowConfig(
+        input_features={"observation.state": PolicyFeature("STATE", (4,))},
+        output_features={"action": PolicyFeature("ACTION", (2,))},
+        n_obs_steps=2,
+        chunk_size=8,
+        n_action_steps=4,
+        execution_horizon=3,
+        down_dims=(32, 64),
+        kernel_size=3,
+        n_groups=4,
+        embedding_dim=32,
+        use_ema=False,
+        rollout_initial_action_mode="state",
+        sfp_method="history",
+        sfp_history_len=2,
+        sfp_history_repr="absolute",
+    )
+    policy = mod.StreamingFlowPolicy(cfg)
+    policy.eval()
+
+    # Check chunk carry-over & off-by-one elimination
+    x0 = torch.tensor([[1.0, 2.0]])
+    x1 = torch.tensor([[3.0, 4.0]])
+    x2 = torch.tensor([[5.0, 6.0]])
+    policy.set_executed_action_state(x0)
+    policy.set_executed_action_state(x1)
+    policy.set_executed_action_state(x2)
+    init_a, b0 = policy._history_buffer.initial_state_and_buffer()
+    assert torch.equal(init_a, x2.unsqueeze(1))
+    assert torch.equal(b0[0], x1.unsqueeze(1))
+    assert torch.equal(b0[1], x0.unsqueeze(1))
+
+    policy.reset()
+    chunk = torch.stack([x0, x1, x2], dim=1)
+    policy.set_executed_action_state(chunk)
+    init_c, bc = policy._history_buffer.initial_state_and_buffer()
+    assert torch.equal(init_c, x2.unsqueeze(1))
+    assert torch.equal(bc[0], x1.unsqueeze(1))
+    assert torch.equal(bc[1], x0.unsqueeze(1))
+
+    # Spy velocity_model to prove RK4 buffer stays frozen across 4 stages and shifts cleanly between steps.
+    recorded_samples: list[Tensor] = []
+
+    class SpyUnet(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.granularity_predictor = torch.nn.Linear(8, 1)
+
+        def forward(self, sample: Tensor, timestep: Tensor, global_cond: Tensor, freq: Tensor) -> Tensor:
+            del timestep, global_cond, freq
+            recorded_samples.append(sample.squeeze(1).detach().clone())
+            return torch.ones(sample.shape[0], 1, 2, dtype=sample.dtype, device=sample.device)
+
+    policy.model.velocity_model = SpyUnet()
+    batch = {"observation.state": torch.randn(1, 2, 4)}
+    chunk_out, _, info = policy.model.integrate_actions(batch, init_action=x2.unsqueeze(1), history_init=[x1.unsqueeze(1), x0.unsqueeze(1)])
+    assert info["history_len"] == 2.0
+    assert info["integrator"] == "rk4"
+    assert len(recorded_samples) == 4 * cfg.n_action_steps
+
+    # Step 0 stages all see history [x1, x0]; Step 1 stages all see [x2, x1]; Step 2 stages all see [a1, x2]
+    for stage_s in recorded_samples[0:4]:
+        assert torch.allclose(stage_s[:, 2:], torch.cat([x1, x0], dim=-1))
+    for stage_s in recorded_samples[4:8]:
+        assert torch.allclose(stage_s[:, 2:], torch.cat([x2, x1], dim=-1))
+    a1 = chunk_out[:, 0, :]
+    for stage_s in recorded_samples[8:12]:
+        assert torch.allclose(stage_s[:, 2:], torch.cat([a1, x2], dim=-1))

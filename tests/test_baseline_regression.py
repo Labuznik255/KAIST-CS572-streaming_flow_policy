@@ -68,7 +68,14 @@ def _ensure_lerobot_test_stubs() -> None:
     if "policies.utils" not in sys.modules:
         utils_mod = types.ModuleType("policies.utils")
         utils_mod.get_output_shape = lambda module, input_shape: module(torch.zeros(input_shape)).shape
-        utils_mod.populate_queues = lambda queues, batch: queues
+
+        def _populate_queues(queues, batch):
+            for key, queue in queues.items():
+                if key in batch:
+                    queue.append(batch[key])
+            return queues
+
+        utils_mod.populate_queues = _populate_queues
         sys.modules["policies.utils"] = utils_mod
 
 
@@ -93,6 +100,13 @@ def _build_fixture_case():
         kernel_size=3,
         n_groups=4,
         embedding_dim=32,
+        updownsample_type="conv",
+        frequency_embedding_scale=100.0,
+        sfp_freq_min=0.25,
+        sfp_freq_max=4.0,
+        sfp_clamp_freq_during_training=True,
+        use_previous_action_alignment=True,
+        rollout_initial_action=(0.0, 0.0),
         sfp_use_adaptive_freq=True,
         sfp_use_step_scaling=True,
         sfp_num_train_points=4,
@@ -205,7 +219,7 @@ def test_integrator_switch_and_method_not_implemented():
         assert chunk.shape == (2, cfg.n_action_steps, 2)
         assert final.shape == (2, 1, 2)
 
-    for method in ("history", "phase_space"):
+    for method in ("phase_space",):
         cfg = StreamingFlowConfig(
             input_features={"observation.state": PolicyFeature("STATE", (4,))},
             output_features={"action": PolicyFeature("ACTION", (2,))},
@@ -243,6 +257,20 @@ def test_install_policy_script_idempotent_and_errors(tmp_path):
     res2 = subprocess.run([str(script), str(fake_root)], capture_output=True, text=True)
     assert res2.returncode == 0, res2.stderr
     assert link_path.is_symlink()
+
+    # Pre-existing real directory triggers per-file symlink installation without deleting sibling files.
+    real_root = tmp_path / "lerobot_existing"
+    real_policy_dir = real_root / "src" / "lerobot" / "policies" / "streaming_flow"
+    real_policy_dir.mkdir(parents=True)
+    sentinel = real_policy_dir / "custom_sibling.txt"
+    sentinel.write_text("keep")
+
+    res3 = subprocess.run([str(script), str(real_root)], capture_output=True, text=True)
+    assert res3.returncode == 0, res3.stderr
+    assert sentinel.read_text() == "keep"
+    assert (real_policy_dir / "modeling_streaming_flow.py").is_symlink()
+    assert (real_policy_dir / "modeling_streaming_flow_v2.py").is_symlink()
+    assert (real_policy_dir / "processor_streaming_flow.py").is_symlink()
 
 
 if __name__ == "__main__":

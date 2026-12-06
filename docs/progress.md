@@ -1,11 +1,12 @@
-# Progress Tracker — Milestones M1–M4
+# Progress Tracker — Milestones M1–M5
 
-Branch: `m1-m4` (scoped strictly to M1–M4; stopped after M4 per instructions).
+Branch: `m1-m4` (M1–M4 complete; M5 LeRobot Method A implementation, CPU tests, and GPU training/eval wrappers prepared).
 
 ## Blockers & Notes
 
-- **Reconstructed config (`configuration_streaming_flow.py`)**: `<LEROBOT_FORK_PATH>` was not supplied and no local LeRobot checkout exists on disk, so `policies/streaming_flow/configuration_streaming_flow.py` was reconstructed from SPEC §2.1, §3.1, §3.2, §4.2, §5.2 and direct inspection of `policies/streaming_flow/modeling_streaming_flow.py`, and marked `# RECONSTRUCTED — verify against fork`. Before installing into a real LeRobot fork, diff this file against the fork's canonical config and verify `processor_streaming_flow.py` / `factory.py`.
+- **LeRobot config & processor**: Synced `policies/streaming_flow/configuration_streaming_flow.py` (`StreamingFlowConfig` & `StreamingFlowV2Config`), added `processor_streaming_flow.py` and `modeling_streaming_flow_v2.py`, and kept standalone CPU fallbacks when `lerobot` is not installed.
 - **`docs/results/rk4_baseline.png`**: Already present in the repository; left untouched. No §7.3 RK4 Push-T numbers were generated or invented.
+- **GPU execution pending**: Real Push-T / LeRobot GPU training and evaluation (`scripts/train_pusht.sh`, `scripts/eval_pusht.sh`) remain to be run on a CUDA host.
 - **CPU Environment**: Created git-ignored local `.venv` (Python 3.13) containing only the 6 permitted packages (`torch`, `numpy`, `scipy`, `matplotlib`, `pytest`, `pyyaml`).
 
 ---
@@ -49,6 +50,14 @@ Branch: `m1-m4` (scoped strictly to M1–M4; stopped after M4 per instructions).
 - [x] Jitter ablation comparison (Baseline vs Method A vs Method B raw vs Method B + Savitzky–Golay) saved to `docs/results/toy_jitter_ablation.png`
 - [x] Method A figures saved to `docs/results/toy_history_T1.png`, `docs/results/toy_history_T2.png`, and `docs/results/toy_history_T1_sin.png`
 - [x] Comparison metrics table saved to `docs/results/toy_comparison.md`
+
+### M5 — Method A in LeRobot (`code + CPU tests done; GPU runs pending`)
+- [x] `configuration_streaming_flow.py` (`StreamingFlowConfig` + `StreamingFlowV2Config`), `processor_streaming_flow.py`, and `modeling_streaming_flow_v2.py` synced to LeRobot `0.5.2` API with backward-extended `action_delta_indices`
+- [x] `scripts/install_policy.sh` supports both clean directory symlink and non-destructive per-file `--files` install
+- [x] `AdaptiveStreamingFlowUnet` (`dynamic` input width + `static` A-6 conditioning, `input_dim` / `history_len`), `compute_loss` (pre-chunk indexing + fallback clamping + future-only pad mask), and `StreamingFlowPolicy` `HistoryBuffer(maxlen=m+1)` carry-over across chunks
+- [x] CPU unit & end-to-end tests (`tests/test_history.py`, `tests/test_lerobot_policy.py`) + bit-for-bit baseline regression (`tests/test_baseline_regression.py`) passing (`51 passed, 1 skipped`)
+- [x] GPU Push-T training & evaluation wrappers (`scripts/train_pusht.sh`, `scripts/eval_pusht.sh`) syntax-verified and `--dry-run` verified
+- [ ] Run Push-T GPU experiments (`baseline`, `A-1`..`A-6`, Euler/RK2/RK4) and fill SPEC §7.3
 
 ---
 

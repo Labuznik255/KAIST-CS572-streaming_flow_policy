@@ -28,7 +28,7 @@ from lerobot.utils.constants import ACTION, OBS_IMAGES, OBS_STATE
 from ..pretrained import PreTrainedPolicy
 from ..utils import get_output_shape, populate_queues
 from .configuration_streaming_flow import StreamingFlowConfig
-from .flow_utils import ode_step, sample_cfm_inputs_and_targets
+from .flow_utils import HistoryBuffer, build_history_features, ode_step, sample_cfm_inputs_and_targets
 from .interpolation import linearly_interpolate_trajectory
 
 
@@ -104,6 +104,12 @@ class StreamingFlowPolicy(PreTrainedPolicy):
         if self.config.image_features:
             self._queues[OBS_IMAGES] = deque(maxlen=self.config.n_obs_steps)
         self._prev_action_state = None
+        hist_len = (
+            int(getattr(self.config, "sfp_history_len", 0))
+            if getattr(self.config, "sfp_method", "baseline") == "history"
+            else 0
+        )
+        self._history_buffer = HistoryBuffer(hist_len) if hist_len > 0 else None
         self._rollout_chunk_index = -1
         self._last_rollout_info: dict[str, float | int | str] | None = None
 
@@ -117,6 +123,8 @@ class StreamingFlowPolicy(PreTrainedPolicy):
                 f"Expected executed action with shape (B, T, {action_dim}), got {tuple(action.shape)}."
             )
         self._prev_action_state = action[:, -1:].detach()
+        if getattr(self, "_history_buffer", None) is not None:
+            self._history_buffer.push_executed(action)
 
     def get_rollout_info(self) -> dict[str, float | int | str] | None:
         """Return diagnostics for the action chunk currently being executed."""
@@ -329,11 +337,17 @@ class StreamingFlowPolicy(PreTrainedPolicy):
 
         # The first chunk uses the configured dataset-appropriate initial action;
         # later chunks continue from the last action actually sent to the env.
-        init_source = "prev_action_state"
-        init_action = self._prev_action_state
+        history_init: list[Tensor] | None = None
+        hist_buf = getattr(self, "_history_buffer", None)
+        if hist_buf is not None and len(hist_buf._deque) > 0:
+            init_action, history_init = hist_buf.initial_state_and_buffer()
+            init_source = "prev_action_state"
+        else:
+            init_source = "prev_action_state"
+            init_action = self._prev_action_state
 
-        if init_action is None:
-            init_action, init_source = self._initial_rollout_action(queued_batch)
+            if init_action is None:
+                init_action, init_source = self._initial_rollout_action(queued_batch)
 
         if init_action is None:
             raise RuntimeError(
@@ -341,9 +355,16 @@ class StreamingFlowPolicy(PreTrainedPolicy):
                 f"queued_batch keys={list(queued_batch)}"
             )
 
+        if hist_buf is not None and history_init is None:
+            history_init = [init_action.detach().clone() for _ in range(hist_buf.history_len)]
+
+        integrate_kwargs: dict[str, object] = {"init_action": init_action}
+        if history_init is not None:
+            integrate_kwargs["history_init"] = history_init
+
         chunk, final_action_state, info = self._rollout_model().integrate_actions(
             queued_batch,
-            init_action=init_action,
+            **integrate_kwargs,
         )
         info = dict(info)
         info["init_source"] = init_source
@@ -550,13 +571,66 @@ class StreamingFlowModel(nn.Module):
             device=device,
         )
 
+    def _effective_history_len(self) -> int:
+        if getattr(self.config, "sfp_method", "baseline") == "history":
+            return max(0, int(getattr(self.config, "sfp_history_len", 0)))
+        return 0
+
+    def _history_dt(self) -> float:
+        custom_dt = getattr(self.config, "sfp_history_dt", None)
+        if custom_dt is not None:
+            return float(custom_dt)
+        return self._integration_dt()
+
+    def _build_history_conditioning(
+        self,
+        *,
+        flat_current_action: Tensor,
+        hist_actions: Tensor,
+        hist_times_clamped: Tensor,
+        sigma_hist: float,
+        representation: str,
+        noise_decay: bool,
+        dropout_p: float,
+        dropout_mode: str,
+    ) -> tuple[Tensor, float]:
+        if sigma_hist > 0.0:
+            eps = torch.randn_like(hist_actions)
+            if noise_decay:
+                scale = sigma_hist * torch.exp(-self.config.sfp_k * hist_times_clamped).unsqueeze(-1)
+            else:
+                scale = sigma_hist
+            hist_noisy = hist_actions + scale * eps
+        else:
+            hist_noisy = hist_actions
+
+        if dropout_p > 0.0:
+            drop_mask = torch.rand(flat_current_action.shape[0], device=flat_current_action.device) < dropout_p
+            drop_frac = float(drop_mask.float().mean().item())
+        else:
+            drop_mask = torch.zeros(
+                flat_current_action.shape[0], dtype=torch.bool, device=flat_current_action.device
+            )
+            drop_frac = 0.0
+
+        if dropout_mode == "copy_current" and dropout_p > 0.0:
+            cur_exp = flat_current_action.unsqueeze(1).expand_as(hist_noisy)
+            hist_noisy = torch.where(drop_mask[:, None, None], cur_exp, hist_noisy)
+
+        hist_feat = build_history_features(flat_current_action, hist_noisy, representation=representation)
+        if dropout_mode == "zeros" and dropout_p > 0.0:
+            hist_feat = torch.where(drop_mask[:, None], torch.zeros_like(hist_feat), hist_feat)
+
+        return hist_feat, drop_frac
+
     def integrate_actions(
         self,
         batch: dict[str, Tensor],
         init_action: Tensor | None = None,
+        history_init: list[Tensor] | None = None,
     ) -> tuple[Tensor, Tensor, dict[str, float]]:
         sfp_method = getattr(self.config, "sfp_method", "baseline")
-        if sfp_method != "baseline":
+        if sfp_method not in {"baseline", "history"}:
             raise NotImplementedError(
                 f"sfp_method={sfp_method!r} is not implemented in LeRobot StreamingFlowModel yet."
             )
@@ -573,57 +647,120 @@ class StreamingFlowModel(nn.Module):
         action_chunk = []
         initial_action = action.detach()
         first_velocity_mean_abs = 0.0
-
-# REPLACED EULER WITH RK4
-
-        # Helper closure to evaluate the velocity field at (sample, t)
-        def get_velocity(act: Tensor, t_val: float) -> Tensor:
-            timestep = torch.full(
-                (act.shape[0],),
-                t_val,
-                device=act.device,
-                dtype=torch.float32,
-            )
-            return self.velocity_model(
-                sample=act.float(),
-                timestep=timestep,
-                global_cond=normalized_cond,
-                freq=freq,
-            )
-
         integrator = getattr(self.config, "sfp_integrator", "rk4")
-        for step_idx in range(self.config.n_action_steps):
-            t = step_idx * dt
-            action, k1 = ode_step(action, t, dt, get_velocity, integrator=integrator)
+        history_len = self._effective_history_len()
 
-            if step_idx == 0:
-                first_velocity_mean_abs = float(k1.abs().mean().detach().cpu())
+        if history_len == 0:
+            # Exact baseline integration path (preserves bit-for-bit parity).
+            def get_velocity(act: Tensor, t_val: float) -> Tensor:
+                timestep = torch.full(
+                    (act.shape[0],),
+                    t_val,
+                    device=act.device,
+                    dtype=torch.float32,
+                )
+                return self.velocity_model(
+                    sample=act.float(),
+                    timestep=timestep,
+                    global_cond=normalized_cond,
+                    freq=freq,
+                )
 
-            action_chunk.append(action.squeeze(1))
+            for step_idx in range(self.config.n_action_steps):
+                t = step_idx * dt
+                action, k1 = ode_step(action, t, dt, get_velocity, integrator=integrator)
+                if step_idx == 0:
+                    first_velocity_mean_abs = float(k1.abs().mean().detach().cpu())
+                action_chunk.append(action.squeeze(1))
+        else:
+            representation = getattr(self.config, "sfp_history_repr", "absolute")
+            cond_mode = getattr(self.config, "sfp_history_cond_mode", "dynamic")
+            eval_noise = float(getattr(self.config, "sfp_history_eval_noise", 0.0))
 
-# END CHANGE
+            if history_init is not None:
+                if len(history_init) != history_len:
+                    raise ValueError(
+                        f"Expected {history_len} history_init entries, got {len(history_init)}."
+                    )
+                hist_buf = [h.to(device=action.device, dtype=action.dtype).clone() for h in history_init]
+            else:
+                hist_buf = [action.detach().clone() for _ in range(history_len)]
+
+            if eval_noise > 0.0:
+                hist_buf = [h + eval_noise * torch.randn_like(h) for h in hist_buf]
+
+            if cond_mode == "static":
+                init_hist_tensor = torch.cat(hist_buf, dim=1)  # (B, m, D)
+                static_feat = build_history_features(
+                    action.squeeze(1), init_hist_tensor, representation=representation
+                )
+                step_global_cond = torch.cat([normalized_cond, static_feat.to(normalized_cond.dtype)], dim=-1)
+
+                def get_velocity_static(act: Tensor, t_val: float) -> Tensor:
+                    timestep = torch.full((act.shape[0],), t_val, device=act.device, dtype=torch.float32)
+                    return self.velocity_model(
+                        sample=act.float(),
+                        timestep=timestep,
+                        global_cond=step_global_cond,
+                        freq=freq,
+                    )
+
+                for step_idx in range(self.config.n_action_steps):
+                    t = step_idx * dt
+                    action, k1 = ode_step(action, t, dt, get_velocity_static, integrator=integrator)
+                    if step_idx == 0:
+                        first_velocity_mean_abs = float(k1.abs().mean().detach().cpu())
+                    action_chunk.append(action.squeeze(1))
+            else:
+                for step_idx in range(self.config.n_action_steps):
+                    t = step_idx * dt
+                    # Freeze rolling buffer B_n across all stages of the step (SPEC §4.5).
+                    buf_fixed = torch.cat(hist_buf, dim=1)  # (B, m, D)
+
+                    def get_velocity_dyn(
+                        act: Tensor, t_val: float, buf: Tensor = buf_fixed
+                    ) -> Tensor:
+                        timestep = torch.full((act.shape[0],), t_val, device=act.device, dtype=torch.float32)
+                        hist_feat = build_history_features(
+                            act.squeeze(1).float(), buf.float(), representation=representation
+                        ).unsqueeze(1)
+                        model_in = torch.cat([act.float(), hist_feat], dim=-1)
+                        return self.velocity_model(
+                            sample=model_in,
+                            timestep=timestep,
+                            global_cond=normalized_cond,
+                            freq=freq,
+                        )
+
+                    prev_action = action.detach()
+                    action, k1 = ode_step(action, t, dt, get_velocity_dyn, integrator=integrator)
+                    if step_idx == 0:
+                        first_velocity_mean_abs = float(k1.abs().mean().detach().cpu())
+                    hist_buf = [prev_action.clone()] + hist_buf[:-1]
+                    action_chunk.append(action.squeeze(1))
 
         stacked_chunk = torch.stack(action_chunk, dim=1)
         final_action = action.detach()
 
-        return (
-            stacked_chunk,
-            final_action,
-            {
-                "pred_freq": float(freq.mean().detach().cpu()),
-                "raw_pred_freq": float(raw_freq.mean().detach().cpu()),
-                "clamped_pred_freq": float(clamped_freq.mean().detach().cpu()),
-                "dt": float(dt),
-                "init_action_mean_abs": float(initial_action.abs().mean().detach().cpu()),
-                "final_action_mean_abs": float(final_action.abs().mean().detach().cpu()),
-                "chunk_delta_mean_abs": float(
-                    (stacked_chunk[:, 1:] - stacked_chunk[:, :-1]).abs().mean().detach().cpu()
-                )
-                if stacked_chunk.shape[1] > 1
-                else 0.0,
-                "first_velocity_mean_abs": first_velocity_mean_abs,
-            },
-        )
+        info: dict[str, float] = {
+            "pred_freq": float(freq.mean().detach().cpu()),
+            "raw_pred_freq": float(raw_freq.mean().detach().cpu()),
+            "clamped_pred_freq": float(clamped_freq.mean().detach().cpu()),
+            "dt": float(dt),
+            "init_action_mean_abs": float(initial_action.abs().mean().detach().cpu()),
+            "final_action_mean_abs": float(final_action.abs().mean().detach().cpu()),
+            "chunk_delta_mean_abs": float(
+                (stacked_chunk[:, 1:] - stacked_chunk[:, :-1]).abs().mean().detach().cpu()
+            )
+            if stacked_chunk.shape[1] > 1
+            else 0.0,
+            "first_velocity_mean_abs": first_velocity_mean_abs,
+        }
+        if sfp_method == "history":
+            info["history_len"] = float(history_len)
+            info["integrator"] = integrator  # type: ignore[assignment]
+
+        return stacked_chunk, final_action, info
 
     def compute_loss(
         self,
@@ -631,7 +768,7 @@ class StreamingFlowModel(nn.Module):
         reduction: str = "mean",
     ) -> tuple[Tensor, dict[str, float] | None]:
         sfp_method = getattr(self.config, "sfp_method", "baseline")
-        if sfp_method != "baseline":
+        if sfp_method not in {"baseline", "history"}:
             raise NotImplementedError(
                 f"sfp_method={sfp_method!r} is not implemented in LeRobot StreamingFlowModel yet."
             )
@@ -643,10 +780,21 @@ class StreamingFlowModel(nn.Module):
             raw_cond, clamp=self.config.sfp_clamp_freq_during_training
         )
 
-        # action_delta_indices starts at 1-n_obs_steps. In aligned mode this
-        # retains a_{t-1} at time zero, so Euler update 1 predicts a_t.
-        start_idx = self._trajectory_start_index(batch[ACTION].shape[1])
-        trajectory = batch[ACTION][:, start_idx:, :]
+        history_len = self._effective_history_len()
+        raw_actions = batch[ACTION]
+        use_past = bool(getattr(self.config, "sfp_history_use_past_actions", True))
+        if history_len > 0 and use_past and raw_actions.shape[1] > self.config.chunk_size:
+            pre_chunk_steps = min(history_len, raw_actions.shape[1] - self.config.chunk_size)
+            base_start = self._trajectory_start_index(self.config.chunk_size)
+            start_idx = pre_chunk_steps + base_start
+            full_actions = raw_actions[:, base_start:, :]
+            trajectory = raw_actions[:, start_idx:, :]
+        else:
+            pre_chunk_steps = 0
+            start_idx = self._trajectory_start_index(raw_actions.shape[1])
+            full_actions = None
+            trajectory = raw_actions[:, start_idx:, :]
+
         num_train_points = max(1, int(getattr(self.config, "sfp_num_train_points", 4)))
         time_shape = (
             (trajectory.shape[0], num_train_points) if num_train_points > 1 else (trajectory.shape[0],)
@@ -672,14 +820,89 @@ class StreamingFlowModel(nn.Module):
             flat_freq = freq.repeat_interleave(num_queries, dim=0)
         else:
             num_queries = 1
+            batch_size, action_dim = noised_action.shape
             flat_noised_action = noised_action
             flat_target_velocity = target_velocity
             flat_time = time
             flat_cond = normalized_cond
             flat_freq = freq
 
+        history_dropout_frac: float | None = None
+        sigma_hist_val: float | None = None
+
+        if history_len == 0:
+            model_sample = flat_noised_action.unsqueeze(1)
+        else:
+            dt = self._history_dt()
+            representation = getattr(self.config, "sfp_history_repr", "absolute")
+            cond_mode = getattr(self.config, "sfp_history_cond_mode", "dynamic")
+            sigma_hist = float(getattr(self.config, "sfp_history_noise_scale", 0.75)) * self.config.sfp_sigma0
+            noise_decay = bool(getattr(self.config, "sfp_history_noise_decay", False))
+            dropout_p = float(getattr(self.config, "sfp_history_dropout_p", 0.1))
+            dropout_mode = getattr(self.config, "sfp_history_dropout_mode", "copy_current")
+            sigma_hist_val = sigma_hist
+
+            lags = torch.arange(1, history_len + 1, device=trajectory.device, dtype=torch.float32) * dt
+
+            if cond_mode == "static":
+                if full_actions is not None:
+                    full_len = full_actions.shape[1]
+                    t_init_lags = (-lags).unsqueeze(0).expand(batch_size, -1)
+                    t_init_norm = (
+                        (t_init_lags / dt + pre_chunk_steps) / max(full_len - 1, 1)
+                    ).clamp(0.0, 1.0)
+                    init_hist_actions, _ = linearly_interpolate_trajectory(full_actions, t_init_norm)
+                else:
+                    init_hist_actions = trajectory[:, 0:1, :].expand(-1, history_len, -1)
+                init_t_clamped = torch.zeros((batch_size, history_len), device=trajectory.device)
+                static_hist_feat, history_dropout_frac = self._build_history_conditioning(
+                    flat_current_action=trajectory[:, 0, :],
+                    hist_actions=init_hist_actions,
+                    hist_times_clamped=init_t_clamped,
+                    sigma_hist=sigma_hist,
+                    representation=representation,
+                    noise_decay=noise_decay,
+                    dropout_p=dropout_p,
+                    dropout_mode=dropout_mode,
+                )
+                if num_queries > 1:
+                    static_hist_feat = static_hist_feat.repeat_interleave(num_queries, dim=0)
+                flat_cond = torch.cat([flat_cond, static_hist_feat.to(flat_cond.dtype)], dim=-1)
+                model_sample = flat_noised_action.unsqueeze(1)
+            else:
+                t_lags_raw = flat_time.unsqueeze(1) - lags.unsqueeze(0)  # (B*Q, m)
+                t_lags_clamped = t_lags_raw.clamp_min(0.0)
+                if full_actions is not None:
+                    full_len = full_actions.shape[1]
+                    t_full_norm = (
+                        (t_lags_raw / dt + pre_chunk_steps) / max(full_len - 1, 1)
+                    ).clamp(0.0, 1.0)
+                    src_actions = (
+                        full_actions.repeat_interleave(num_queries, dim=0)
+                        if num_queries > 1
+                        else full_actions
+                    )
+                    xi_hist, _ = linearly_interpolate_trajectory(src_actions, t_full_norm)
+                else:
+                    src_traj = (
+                        trajectory.repeat_interleave(num_queries, dim=0) if num_queries > 1 else trajectory
+                    )
+                    xi_hist, _ = linearly_interpolate_trajectory(src_traj, t_lags_clamped)
+
+                hist_feat, history_dropout_frac = self._build_history_conditioning(
+                    flat_current_action=flat_noised_action,
+                    hist_actions=xi_hist,
+                    hist_times_clamped=t_lags_clamped,
+                    sigma_hist=sigma_hist,
+                    representation=representation,
+                    noise_decay=noise_decay,
+                    dropout_p=dropout_p,
+                    dropout_mode=dropout_mode,
+                )
+                model_sample = torch.cat([flat_noised_action, hist_feat], dim=-1).unsqueeze(1)
+
         pred_velocity = self.velocity_model(
-            sample=flat_noised_action.unsqueeze(1),
+            sample=model_sample,
             timestep=flat_time,
             global_cond=flat_cond,
             freq=flat_freq,
@@ -706,13 +929,17 @@ class StreamingFlowModel(nn.Module):
         else:
             mean_loss = per_sample_loss.mean()
 
-        output_dict = {
+        output_dict: dict[str, float] = {
             "loss": float(mean_loss.detach().item()),
             "pred_freq": float(freq.mean().detach().item()),
             "raw_pred_freq": float(raw_freq.mean().detach().item()),
             "clamped_pred_freq": float(clamped_freq.mean().detach().item()),
             "sfp_num_train_points": float(num_train_points),
         }
+        if history_dropout_frac is not None and sigma_hist_val is not None:
+            output_dict["history_dropout_frac"] = history_dropout_frac
+            output_dict["sigma_hist"] = sigma_hist_val
+
         if reduction == "none":
             return per_sample_loss, output_dict
         return mean_loss, output_dict
@@ -962,9 +1189,31 @@ class AdaptiveStreamingFlowUnet(nn.Module):
         super().__init__()
         self.config = config
 
-        all_dims = [config.action_feature.shape[0], *config.down_dims]
+        action_dim = config.action_feature.shape[0]
+        sfp_method = getattr(config, "sfp_method", "baseline")
+        history_len = max(0, int(getattr(config, "sfp_history_len", 0))) if sfp_method == "history" else 0
+        history_repr = getattr(config, "sfp_history_repr", "absolute")
+        history_cond_mode = getattr(config, "sfp_history_cond_mode", "dynamic")
+        hist_mult = 2 if history_repr == "both" else 1
+        history_dim = hist_mult * history_len * action_dim
+
+        self.history_len = history_len
+        self.history_dim = history_dim
+
+        if history_len > 0 and history_cond_mode == "dynamic":
+            in_action_dim = action_dim + history_dim
+            extra_cond_dim = 0
+        elif history_len > 0 and history_cond_mode == "static":
+            in_action_dim = action_dim
+            extra_cond_dim = history_dim
+        else:
+            in_action_dim = action_dim
+            extra_cond_dim = 0
+
+        self.input_dim = in_action_dim
+        all_dims = [in_action_dim, *config.down_dims]
         start_dim = config.down_dims[0]
-        cond_dim = config.embedding_dim * 2 + global_cond_dim
+        cond_dim = config.embedding_dim * 2 + global_cond_dim + extra_cond_dim
 
         self.diffusion_step_encoder = nn.Sequential(
             SinusoidalPosEmb(config.embedding_dim, scale=config.timestep_embedding_scale),
