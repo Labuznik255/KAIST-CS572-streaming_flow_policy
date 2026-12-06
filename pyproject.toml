@@ -21,3 +21,4 @@ include = ["policies*", "toy*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]

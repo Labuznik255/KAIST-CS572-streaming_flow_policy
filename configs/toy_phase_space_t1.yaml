@@ -1,0 +1,22 @@
+task: T1
+method: phase_space
+L: 33
+n_train_steps: 4000
+batch_size: 256
+lr: 0.001
+min_lr: 0.00001
+jitter_std: 0.0
+integrator: rk4
+n_eval: 500
+title_suffix: "ω=10, σ_u=1.60"
+method_kwargs:
+  omega: 10.0
+  sigma_a: 0.08
+  sigma_u: 1.6
+  velocity_scale: auto
+  accel_scale: auto
+  spline_bc: natural
+  smooth_method: none
+  hidden_dim: 256
+  num_layers: 3
+  time_emb_dim: 64
