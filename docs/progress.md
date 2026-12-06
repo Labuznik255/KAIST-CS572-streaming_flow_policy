@@ -1,0 +1,57 @@
+# Progress Tracker — Milestones M1–M4
+
+Branch: `m1-m4` (scoped strictly to M1–M4; stopped after M4 per instructions).
+
+## Blockers & Notes
+
+- **Reconstructed config (`configuration_streaming_flow.py`)**: `<LEROBOT_FORK_PATH>` was not supplied and no local LeRobot checkout exists on disk, so `policies/streaming_flow/configuration_streaming_flow.py` was reconstructed from SPEC §2.1, §3.1, §3.2, §4.2, §5.2 and direct inspection of `policies/streaming_flow/modeling_streaming_flow.py`, and marked `# RECONSTRUCTED — verify against fork`.
+- **`docs/results/rk4_baseline.png`**: Already present in the repository; left untouched. No §7.3 RK4 Push-T numbers were generated or invented.
+- **CPU Environment**: Created local `.venv` (Python 3.13) with only the 6 permitted packages (`torch`, `numpy`, `scipy`, `matplotlib`, `pytest`, `pyyaml`).
+
+---
+
+## Milestone Checklists
+
+### M1 — Groundwork
+- [ ] `pyproject.toml` with standalone CPU dependencies (`torch`, `numpy`, `scipy`, `matplotlib`, `pyyaml`, `pytest`)
+- [ ] `policies/streaming_flow/__init__.py` & `policies/streaming_flow/configuration_streaming_flow.py` (`# RECONSTRUCTED — verify against fork`)
+- [ ] `scripts/install_policy.sh <lerobot_root>` (symlink, idempotent, errors clearly if target missing)
+- [ ] Baseline bit-for-bit regression fixture captured pre-refactor (`tests/fixtures/baseline_regression.pt`) & test (`tests/test_baseline_regression.py`)
+- [ ] `policies/streaming_flow/interpolation.py` (LeRobot-free: unchanged `linearly_interpolate_trajectory`, cached-$M^{-1}$ `cubic_spline_interpolate_trajectory` supporting `natural` & `not-a-knot`, pure-PyTorch `smooth_trajectory`)
+- [ ] `policies/streaming_flow/flow_utils.py` (LeRobot-free: generic `ode_step` with `euler`/`rk2`/`rk4`, `sample_cfm_inputs_and_targets`, `sample_pd_cfm_inputs_and_targets`, `HistoryBuffer` helpers)
+- [ ] Wire `sfp_integrator`, `sfp_method` (`"history"` / `"phase_space"` raising `NotImplementedError`), and state-only fallback (`OBS_STATE` if `OBS_IMAGES` absent) into `modeling_streaming_flow.py`
+- [ ] `tests/test_interpolation.py` (all SPEC §3.4 checks) passes + baseline regression passes with `torch.equal`
+
+### M2 — Toy Baseline
+- [ ] `toy/datasets.py` (T1 zero-vel S/Ƨ, T1-sin, T2 2D X-crossing, optional T3, jitter helper)
+- [ ] `toy/models.py` (3×256 MLP, Mish, sinusoidal time embedding dim 64)
+- [ ] `toy/methods/baseline.py` (1st-order SFP)
+- [ ] `toy/train.py`, `toy/evaluate.py` (all 6 metrics from SPEC §6.3), `toy/plots.py` (4-panel Fig. 4 style)
+- [ ] YAML configs in `configs/`
+- [ ] Baseline reproduces Fig. 4 (Ɛ/3 on T1, `>`/`<` on T2, crossing fidelity ≈ 0 ≤ 0.1, marginals match) across ≥ 3 seeds
+- [ ] Figures saved to `docs/results/toy_baseline_T1.png` and `docs/results/toy_baseline_T2.png`
+
+### M3 — Method B (Phase-Space PD-CFM) on Toy
+- [ ] `toy/methods/phase_space.py` (`sample_pd_cfm_inputs_and_targets`, coupled RK4 via `ode_step`, `sfp_velocity_scale`, `sfp_accel_scale`, §5.5 toy initialization)
+- [ ] `tests/test_phase_space.py` (all 6 SPEC §5.6 checks) passes on CPU
+- [ ] 9-config sweep: $\omega \in \{0.5, 1, 2\} \times 5.0$ and $\sigma_u \in \{0.5, 1, 2\} \times \sigma_a \omega$ (1 seed each)
+- [ ] Best Method B rerun with ≥ 3 seeds on T1 and T2 (same budget, batch size, LR as M2)
+- [ ] Acceptance check: crossing fidelity ≥ 0.9 on T1 & T2, clean-marginal W1 ≤ 1.5× baseline
+- [ ] Integrator (Euler/RK2/RK4) & jitter ($\sigma_{\text{jitter}} \in \{0.01, 0.03\}$, raw vs Savitzky–Golay) ablations
+- [ ] Figures saved to `docs/results/toy_phase_space_T1.png` and `docs/results/toy_phase_space_T2.png`
+
+### M4 — Method A (Dynamic History Conditioning) on Toy
+- [ ] `toy/methods/history.py` (lags `dt = 1/(L-1)`, $\sigma_{\text{hist}} = 0.75\sigma_0$, dropout $p=0.1$ `copy_current`, clamping at $t_i < 0$, rolling buffer fixed across 4 RK4 stages, clean buffer at inference)
+- [ ] `tests/test_history.py` (all toy-applicable SPEC §4.6 checks) passes on CPU
+- [ ] Variants sweep: $m \in \{1, 2, 3\} \times \{\text{absolute}, \text{relative}\}$ on T1 & T2
+- [ ] Best Method A rerun with ≥ 3 seeds on T1 & T2 (same budget, batch size, LR)
+- [ ] Acceptance check: crossing fidelity ≥ 0.9 on T1 & T2, clean-marginal W1 ≤ 1.5× baseline
+- [ ] Jitter ablation comparison (Method A vs Method B raw vs Method B + Savitzky–Golay) saved to `docs/results/toy_jitter_ablation.png`
+- [ ] Method A figures saved to `docs/results/toy_history_T1.png` and `docs/results/toy_history_T2.png`
+- [ ] Comparison metrics table (all §6.3 metrics, mean ± std over ≥ 3 seeds) saved to `docs/results/toy_comparison.md`
+
+---
+
+## Final Summary (updated at completion)
+
+*Pending M1–M4 execution.*
