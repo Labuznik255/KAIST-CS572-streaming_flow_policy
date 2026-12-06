@@ -28,6 +28,8 @@ from lerobot.utils.constants import ACTION, OBS_IMAGES, OBS_STATE
 from ..pretrained import PreTrainedPolicy
 from ..utils import get_output_shape, populate_queues
 from .configuration_streaming_flow import StreamingFlowConfig
+from .flow_utils import ode_step, sample_cfm_inputs_and_targets
+from .interpolation import linearly_interpolate_trajectory
 
 
 class StreamingFlowPolicy(PreTrainedPolicy):
@@ -212,15 +214,18 @@ class StreamingFlowPolicy(PreTrainedPolicy):
     def _initial_rollout_action(self, queued_batch: dict[str, Tensor]) -> tuple[Tensor | None, str]:
         if self.config.action_feature is None:
             return None, "missing_action_feature"
-        if OBS_IMAGES not in queued_batch:
-            return None, "missing_images"
+        if OBS_IMAGES in queued_batch:
+            ref = queued_batch[OBS_IMAGES]
+        elif OBS_STATE in queued_batch:
+            ref = queued_batch[OBS_STATE]
+        else:
+            return None, "missing_observations"
 
-        images = queued_batch[OBS_IMAGES]
         action_dim = self.config.action_feature.shape[0]
         init_action = torch.zeros(
-            (images.shape[0], 1, action_dim),
-            device=images.device,
-            dtype=images.dtype,
+            (ref.shape[0], 1, action_dim),
+            device=ref.device,
+            dtype=ref.dtype,
         )
         mode = self.config.rollout_initial_action_mode
 
@@ -235,7 +240,7 @@ class StreamingFlowPolicy(PreTrainedPolicy):
                     "`rollout_initial_action_mode='state'` requires state to contain at least the action "
                     f"dimensions. Got state shape {tuple(state.shape)} and action_dim={action_dim}."
                 )
-            return state[:, -1:, :action_dim].to(device=images.device, dtype=images.dtype), "state_action"
+            return state[:, -1:, :action_dim].to(device=ref.device, dtype=ref.dtype), "state_action"
 
         if mode == "constant":
             raw_initial_action = self.config.rollout_initial_action
@@ -247,7 +252,7 @@ class StreamingFlowPolicy(PreTrainedPolicy):
             raw_initial_action = (0.0,) * action_dim
             source = "zero_action"
 
-        fixed_action = torch.as_tensor(raw_initial_action, device=images.device, dtype=images.dtype)
+        fixed_action = torch.as_tensor(raw_initial_action, device=ref.device, dtype=ref.dtype)
         if fixed_action.numel() != action_dim:
             raise ValueError(
                 "Configured rollout initial action dimension does not match policy action dimension. "
@@ -513,9 +518,16 @@ class StreamingFlowModel(nn.Module):
         batch: dict[str, Tensor],
         init_action: Tensor | None = None,
     ) -> Tensor:
-        batch_size = batch[OBS_IMAGES].shape[0]
-        device = batch[OBS_IMAGES].device
-        dtype = batch[OBS_IMAGES].dtype
+        if OBS_IMAGES in batch:
+            ref = batch[OBS_IMAGES]
+        elif OBS_STATE in batch:
+            ref = batch[OBS_STATE]
+        else:
+            raise ValueError(f"Expected `{OBS_IMAGES}` or `{OBS_STATE}` in batch. Got {list(batch)}.")
+
+        batch_size = ref.shape[0]
+        device = ref.device
+        dtype = ref.dtype
 
         if init_action is not None:
             init_action = init_action.to(device=device, dtype=dtype)
@@ -543,6 +555,12 @@ class StreamingFlowModel(nn.Module):
         batch: dict[str, Tensor],
         init_action: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, dict[str, float]]:
+        sfp_method = getattr(self.config, "sfp_method", "baseline")
+        if sfp_method != "baseline":
+            raise NotImplementedError(
+                f"sfp_method={sfp_method!r} is not implemented in LeRobot StreamingFlowModel yet."
+            )
+
         raw_cond, normalized_cond = self._prepare_global_conditioning(batch)
         raw_freq, freq, clamped_freq = self._predict_frequency(
             raw_cond, clamp=self.config.sfp_clamp_freq_during_eval
@@ -573,20 +591,14 @@ class StreamingFlowModel(nn.Module):
                 freq=freq,
             )
 
+        integrator = getattr(self.config, "sfp_integrator", "rk4")
         for step_idx in range(self.config.n_action_steps):
             t = step_idx * dt
-
-            # 4 Runge-Kutta stages
-            k1 = get_velocity(action, t)
-            k2 = get_velocity(action + 0.5 * dt * k1, t + 0.5 * dt)
-            k3 = get_velocity(action + 0.5 * dt * k2, t + 0.5 * dt)
-            k4 = get_velocity(action + dt * k3, t + dt)
+            action, k1 = ode_step(action, t, dt, get_velocity, integrator=integrator)
 
             if step_idx == 0:
                 first_velocity_mean_abs = float(k1.abs().mean().detach().cpu())
 
-            # Weighted update
-            action = action + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
             action_chunk.append(action.squeeze(1))
 
 # END CHANGE
@@ -618,6 +630,11 @@ class StreamingFlowModel(nn.Module):
         batch: dict[str, Tensor],
         reduction: str = "mean",
     ) -> tuple[Tensor, dict[str, float] | None]:
+        sfp_method = getattr(self.config, "sfp_method", "baseline")
+        if sfp_method != "baseline":
+            raise NotImplementedError(
+                f"sfp_method={sfp_method!r} is not implemented in LeRobot StreamingFlowModel yet."
+            )
         if ACTION not in batch:
             raise ValueError(f"Missing `{ACTION}` in batch. Available keys: {list(batch)}")
 
@@ -1112,46 +1129,6 @@ class AdaptiveStreamingFlowUnet(nn.Module):
                 x = x[..., :original_time]
 
         return self.final_conv(x).moveaxis(-1, -2)
-
-
-def linearly_interpolate_trajectory(actions: Tensor, time: Tensor) -> tuple[Tensor, Tensor]:
-    batch_size, seq_len, action_dim = actions.shape
-    if seq_len <= 1:
-        if time.ndim == 1:
-            zeros = torch.zeros((batch_size, action_dim), dtype=actions.dtype, device=actions.device)
-            return actions[:, 0, :], zeros
-
-        xi_t = actions[:, None, 0, :].expand(batch_size, time.shape[1], action_dim)
-        zeros = torch.zeros_like(xi_t)
-        return xi_t, zeros
-
-    scaled_t = time * (seq_len - 1)
-    lower = scaled_t.floor().long().clamp(0, seq_len - 2)
-    upper = (lower + 1).clamp(0, seq_len - 1)
-    lam = (scaled_t - lower.float()).unsqueeze(-1)
-
-    batch_index = torch.arange(batch_size, device=actions.device)
-    if time.ndim == 2:
-        batch_index = batch_index[:, None]
-    xi_lower = actions[batch_index, lower, :]
-    xi_upper = actions[batch_index, upper, :]
-
-    xi_t = xi_lower + lam * (xi_upper - xi_lower)
-    dxi_dt = (xi_upper - xi_lower) * (seq_len - 1)
-    return xi_t, dxi_dt
-
-
-def sample_cfm_inputs_and_targets(
-    xi_t: Tensor,
-    dxi_dt: Tensor,
-    time: Tensor,
-    k: float,
-    sigma0: float,
-) -> tuple[Tensor, Tensor]:
-    sampled_error = sigma0 * torch.exp(-k * time).unsqueeze(-1) * torch.randn_like(xi_t)
-    noised_action = xi_t + sampled_error
-    target_velocity = -k * sampled_error + dxi_dt
-    return noised_action, target_velocity
 
 
 def resolve_group_norm_groups(num_channels: int, requested_groups: int) -> int:

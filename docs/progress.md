@@ -13,14 +13,14 @@ Branch: `m1-m4` (scoped strictly to M1–M4; stopped after M4 per instructions).
 ## Milestone Checklists
 
 ### M1 — Groundwork
-- [ ] `pyproject.toml` with standalone CPU dependencies (`torch`, `numpy`, `scipy`, `matplotlib`, `pyyaml`, `pytest`)
-- [ ] `policies/streaming_flow/__init__.py` & `policies/streaming_flow/configuration_streaming_flow.py` (`# RECONSTRUCTED — verify against fork`)
-- [ ] `scripts/install_policy.sh <lerobot_root>` (symlink, idempotent, errors clearly if target missing)
-- [ ] Baseline bit-for-bit regression fixture captured pre-refactor (`tests/fixtures/baseline_regression.pt`) & test (`tests/test_baseline_regression.py`)
-- [ ] `policies/streaming_flow/interpolation.py` (LeRobot-free: unchanged `linearly_interpolate_trajectory`, cached-$M^{-1}$ `cubic_spline_interpolate_trajectory` supporting `natural` & `not-a-knot`, pure-PyTorch `smooth_trajectory`)
-- [ ] `policies/streaming_flow/flow_utils.py` (LeRobot-free: generic `ode_step` with `euler`/`rk2`/`rk4`, `sample_cfm_inputs_and_targets`, `sample_pd_cfm_inputs_and_targets`, `HistoryBuffer` helpers)
-- [ ] Wire `sfp_integrator`, `sfp_method` (`"history"` / `"phase_space"` raising `NotImplementedError`), and state-only fallback (`OBS_STATE` if `OBS_IMAGES` absent) into `modeling_streaming_flow.py`
-- [ ] `tests/test_interpolation.py` (all SPEC §3.4 checks) passes + baseline regression passes with `torch.equal`
+- [x] `pyproject.toml` with standalone CPU dependencies (`torch`, `numpy`, `scipy`, `matplotlib`, `pyyaml`, `pytest`)
+- [x] `policies/streaming_flow/__init__.py` & `policies/streaming_flow/configuration_streaming_flow.py` (`# RECONSTRUCTED — verify against fork`)
+- [x] `scripts/install_policy.sh <lerobot_root>` (symlink, idempotent, errors clearly if target missing)
+- [x] Baseline bit-for-bit regression fixture captured pre-refactor (`tests/fixtures/baseline_regression.pt`) & test (`tests/test_baseline_regression.py`)
+- [x] `policies/streaming_flow/interpolation.py` (LeRobot-free: unchanged `linearly_interpolate_trajectory`, cached-$M^{-1}$ `cubic_spline_interpolate_trajectory` supporting `natural` & `not-a-knot`, pure-PyTorch `smooth_trajectory`)
+- [x] `policies/streaming_flow/flow_utils.py` (LeRobot-free: generic `ode_step` with `euler`/`rk2`/`rk4`, `sample_cfm_inputs_and_targets`, `sample_pd_cfm_inputs_and_targets`, `HistoryBuffer` helpers)
+- [x] Wire `sfp_integrator`, `sfp_method` (`"history"` / `"phase_space"` raising `NotImplementedError`), and state-only fallback (`OBS_STATE` if `OBS_IMAGES` absent) into `modeling_streaming_flow.py`
+- [x] `tests/test_interpolation.py` (all SPEC §3.4 checks) passes + baseline regression passes with `torch.equal` (14 passed in 1.01s)
 
 ### M2 — Toy Baseline
 - [ ] `toy/datasets.py` (T1 zero-vel S/Ƨ, T1-sin, T2 2D X-crossing, optional T3, jitter helper)

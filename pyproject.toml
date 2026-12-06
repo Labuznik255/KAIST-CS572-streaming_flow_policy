@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "streaming-flow-policy-ext"
+version = "0.1.0"
+description = "Extensions to Streaming Flow Policy for resolving trajectory crossings"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "numpy",
+    "scipy",
+    "matplotlib",
+    "pyyaml",
+    "pytest",
+]
+
+[tool.setuptools.packages.find]
+include = ["policies*", "toy*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
