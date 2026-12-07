@@ -1,4 +1,4 @@
-Standard Streaming Flow Policy (SFP) models trajectories using a first-order ordinary differential equation (ODE) in action space, $\dot{a}(t) = v_\theta(a(t), t \mid h)$. Because the observation history $h$ is frozen for the duration of an open-loop action chunk, the vector field depends only on $(a, t)$. By the Picard–Lindelöf uniqueness theorem, integral curves of a smooth first-order ODE cannot cross at the same point $(a^*, t^*)$. Consequently, when two training demonstrations intersect (such as the "S" and "2" trajectories), the learned flow matches the per-timestep marginal distributions but merges or deflects the branches at the intersection, producing invalid trajectory compositions ("E" and "3").
+Standard Streaming Flow Policy (SFP) models trajectories using a first-order ordinary differential equation (ODE) in action space, $\dot{a}(t) = v_\theta(a(t), t \mid h)$. Because the observation history $h$ is frozen for the duration of an open-loop action chunk, the vector field depends only on $(a, t)$. By the Picard–Lindelöf uniqueness theorem, integral curves of a smooth first-order ODE cannot cross at the same point $`(a^*, t^*)`$. Consequently, when two training demonstrations intersect (such as the "S" and "2" trajectories), the learned flow matches the per-timestep marginal distributions but merges or deflects the branches at the intersection, producing invalid trajectory compositions ("E" and "3").
 
 Both **Method A** and **Method B** solve this by lifting the dynamics into an augmented state space where the crossing demonstrations become geometrically disjoint.
 
@@ -6,16 +6,20 @@ Both **Method A** and **Method B** solve this by lifting the dynamics into an au
 
 ## Method A: Dynamic Action History Conditioning
 
-Method A breaks the Markovian bottleneck by conditioning the velocity network on a short sliding window of the $m$ most recent actions (typically $m = 2$). Even if two trajectories occupy the same position $a^*$ at time $t^*$, their preceding actions $a(t^* - \Delta t)$ and $a(t^* - 2\Delta t)$ lie on different incoming branches, disambiguating which mode to follow.
+Method A breaks the Markovian bottleneck by conditioning the velocity network on a short sliding window of the $m$ most recent actions (typically $m = 2$). Even if two trajectories occupy the same position $`a^*`$ at time $`t^*`$, their preceding actions $`a(t^* - \Delta t)`$ and $`a(t^* - 2\Delta t)`$ lie on different incoming branches, disambiguating which mode to follow.
 
 ### 1. Mathematical Formulation
 
 Instead of predicting velocity from the current action alone, the velocity field takes the current action together with its recent history:
 
 
-$$H_a(t) = \big[a(t - \Delta t),\; a(t - 2\Delta t),\; \dots,\; a(t - m\Delta t)\big] \in \mathcal{A}^m$$
+```math
+H_a(t) = \big[a(t - \Delta t),\; a(t - 2\Delta t),\; \dots,\; a(t - m\Delta t)\big] \in \mathcal{A}^m
+```
 
-$$\frac{da}{dt} = v_\theta\big(a(t),\; H_a(t),\; t \mid h\big)$$
+```math
+\frac{da}{dt} = v_\theta\big(a(t),\; H_a(t),\; t \mid h\big)
+```
 
 Using relative displacements $\Delta a_i(t) = a(t) - a(t - i\Delta t)$ instead of (or alongside) raw past coordinates is also valid and gives the network direct finite-difference estimates of local velocity and curvature.
 
@@ -31,7 +35,7 @@ $$e_0 = \sigma_0 e^{-kt}\epsilon_0, \quad \epsilon_0 \sim \mathcal{N}(0, I)$$
 $$a_{\text{noised}}(t) = \xi(t) + e_0, \qquad v_{\text{target}}(t) = \dot{\xi}(t) - k e_0$$
 
 
-2. **Historical points:** Evaluate `linearly_interpolate_trajectory` at lagged timestamps $t_i = \max(0,\, t - i \cdot \Delta t)$ for $i = 1, \dots, m$ to obtain $\xi(t_i)$. (If `batch[ACTION]` includes pre-chunk past actions via `action_delta_indices`, you can index into those past actions for $t - i\Delta t < 0$ instead of clamping to $0$.)
+2. **Historical points:** Evaluate `linearly_interpolate_trajectory` at lagged timestamps $`t_i = \max(0,\, t - i \cdot \Delta t)`$ for $i = 1, \dots, m$ to obtain $\xi(t_i)$. (If `batch[ACTION]` includes pre-chunk past actions via `action_delta_indices`, you can index into those past actions for $t - i\Delta t < 0$ instead of clamping to $0$.)
 3. **History noise & dropout (preventing causal confusion):** Never feed noise-free ground-truth history $\xi(t_i)$ directly into the network. If the history is noiseless, the network can extrapolate $\dot{\xi}(t) \approx (\xi(t) - \xi(t-\Delta t)) / \Delta t$ and ignore visual/state observations $h$, causing severe closed-loop drift at inference time. To prevent this:
 * Add independent Gaussian noise to each historical action:
 
@@ -40,10 +44,10 @@ $$\tilde{a}(t - i\Delta t) = \xi(t_i) + \sigma_{\text{hist}}\epsilon_i, \qquad \
 
 
 where $\sigma_{\text{hist}} \approx 0.5\sigma_0$ to $1.0\sigma_0$ (tuned on validation rollouts).
-* Optionally apply **history dropout** (with probability $p_{\text{drop}} \in [0.1, 0.2]$, replace $\tilde{H}_a(t)$ with copies of $a_{\text{noised}}(t)$ or zeros) so the policy remains robust at episode start and stays grounded in visual observations.
+* Optionally apply **history dropout** (with probability $p_{\text{drop}} \in [0.1, 0.2]$, replace $`\tilde{H}_a(t)`$ with copies of $a_{\text{noised}}(t)$ or zeros) so the policy remains robust at episode start and stays grounded in visual observations.
 
 
-4. **Loss:** Minimize the standard MSE loss between $v_\theta(a_{\text{noised}}(t), \tilde{H}_a(t), t \mid h)$ and $v_{\text{target}}(t)$.
+4. **Loss:** Minimize the standard MSE loss between $`v_\theta(a_{\text{noised}}(t), \tilde{H}_a(t), t \mid h)`$ and $v_{\text{target}}(t)$.
 
 
 
@@ -65,13 +69,21 @@ Maintain a rolling buffer of the last $m$ executed/integrated actions $B_n = [a_
 At each integration step `step_idx` ($t_n = n\Delta t$), hold the past buffer $B_n$ fixed during the four RK4 sub-stages and integrate only the current action $a_n$:
 
 
-$$k_1 = v_\theta(a_n,\, B_n,\, t_n \mid h)$$
+```math
+k_1 = v_\theta(a_n,\, B_n,\, t_n \mid h)
+```
 
-$$k_2 = v_\theta\!\left(a_n + \tfrac{\Delta t}{2} k_1,\, B_n,\, t_n + \tfrac{\Delta t}{2} \mid h\right)$$
+```math
+k_2 = v_\theta\!\left(a_n + \tfrac{\Delta t}{2} k_1,\, B_n,\, t_n + \tfrac{\Delta t}{2} \mid h\right)
+```
 
-$$k_3 = v_\theta\!\left(a_n + \tfrac{\Delta t}{2} k_2,\, B_n,\, t_n + \tfrac{\Delta t}{2} \mid h\right)$$
+```math
+k_3 = v_\theta\!\left(a_n + \tfrac{\Delta t}{2} k_2,\, B_n,\, t_n + \tfrac{\Delta t}{2} \mid h\right)
+```
 
-$$k_4 = v_\theta\!\left(a_n + \Delta t\, k_3,\, B_n,\, t_n + \Delta t \mid h\right)$$
+```math
+k_4 = v_\theta\!\left(a_n + \Delta t\, k_3,\, B_n,\, t_n + \Delta t \mid h\right)
+```
 
 $$a_{n+1} = a_n + \frac{\Delta t}{6}(k_1 + 2k_2 + 2k_3 + k_4)$$
 
@@ -85,19 +97,23 @@ From a control-theoretic perspective, Method B resolves intersections by lifting
 
 ### 1. Mathematical Formulation
 
-Define the augmented phase-space state $x(t) = \begin{bmatrix} a(t) \\ u(t) \end{bmatrix} \in \mathcal{A} \times T\mathcal{A}$. Instead of learning a velocity field, the neural network $f_\theta$ learns an **acceleration field** governing a coupled second-order ODE:
+Define the augmented phase-space state $`x(t) = \begin{bmatrix} a(t) \\ u(t) \end{bmatrix} \in \mathcal{A} \times T\mathcal{A}`$. Instead of learning a velocity field, the neural network $f_\theta$ learns an **acceleration field** governing a coupled second-order ODE:
 
 
-$$\frac{d}{dt} \begin{bmatrix} a(t) \\ u(t) \end{bmatrix} = \begin{bmatrix} u(t) \\ f_\theta\big(a(t), u(t), t \mid h\big) \end{bmatrix}$$
+```math
+\frac{d}{dt} \begin{bmatrix} a(t) \\ u(t) \end{bmatrix} = \begin{bmatrix} u(t) \\ f_\theta\big(a(t), u(t), t \mid h\big) \end{bmatrix}
+```
 
-If two trajectories $\xi_1$ and $\xi_2$ intersect at $\xi_1(t^*) = \xi_2(t^*)$ from different directions, their velocities differ ($\dot{\xi}_1(t^*) \neq \dot{\xi}_2(t^*)$). Thus, their phase-space curves $(\xi_1(t), \dot{\xi}_1(t))$ and $(\xi_2(t), \dot{\xi}_2(t))$ **never intersect**, preserving ODE uniqueness while retaining continuous-time streaming.
+If two trajectories $\xi_1$ and $\xi_2$ intersect at $`\xi_1(t^*) = \xi_2(t^*)`$ from different directions, their velocities differ ($`\dot{\xi}_1(t^*) \neq \dot{\xi}_2(t^*)`$). Thus, their phase-space curves $`(\xi_1(t), \dot{\xi}_1(t))`$ and $`(\xi_2(t), \dot{\xi}_2(t))`$ **never intersect**, preserving ODE uniqueness while retaining continuous-time streaming.
 
 ### 2. PD-Stabilized Conditional Flow (Exact Closed-Form Marginals)
 
 In first-order SFP, stabilization uses a proportional (P) feedback law $\dot{e} = -ke$. In second-order SFP, stabilizing both position error $e(t) = a(t) - \xi(t)$ and velocity error $\dot{e}(t) = u(t) - \dot{\xi}(t)$ requires a **PD feedback law**:
 
 
-$$f_\xi(a, u, t) = \underbrace{\ddot{\xi}(t)}_{\text{feedforward accel.}} - \underbrace{k_p\big(a - \xi(t)\big)}_{\text{proportional term}} - \underbrace{k_d\big(u - \dot{\xi}(t)\big)}_{\text{derivative damping}}$$
+```math
+f_\xi(a, u, t) = \underbrace{\ddot{\xi}(t)}_{\text{feedforward accel.}} - \underbrace{k_p\big(a - \xi(t)\big)}_{\text{proportional term}} - \underbrace{k_d\big(u - \dot{\xi}(t)\big)}_{\text{derivative damping}}
+```
 
 This induces linear, time-invariant error dynamics:
 
@@ -107,12 +123,14 @@ $$\ddot{e}(t) + k_d \dot{e}(t) + k_p e(t) = 0$$
 Choosing **critical damping** $k_p = \omega^2$ and $k_d = 2\omega$ (with natural frequency $\omega > 0$) eliminates oscillations and yields an exact, invertible closed-form state-transition matrix $\Phi(t)$:
 
 
-$$\begin{bmatrix} e(t) \\ \dot{e}(t) \end{bmatrix} = \Phi(t) \begin{bmatrix} e_0 \\ \dot{e}_0 \end{bmatrix}, \qquad \Phi(t) = e^{-\omega t} \begin{bmatrix} (1 + \omega t) I & t I \\ -\omega^2 t I & (1 - \omega t) I \end{bmatrix}$$
+```math
+\begin{bmatrix} e(t) \\ \dot{e}(t) \end{bmatrix} = \Phi(t) \begin{bmatrix} e_0 \\ \dot{e}_0 \end{bmatrix}, \qquad \Phi(t) = e^{-\omega t} \begin{bmatrix} (1 + \omega t) I & t I \\ -\omega^2 t I & (1 - \omega t) I \end{bmatrix}
+```
 
 Because $\Phi(t)$ is an invertible linear diffeomorphism for all $t \in [0, 1]$:
 
-* Sampling initial errors independently as $e_0 \sim \mathcal{N}(0, \sigma_a^2 I)$ and $\dot{e}_0 \sim \mathcal{N}(0, \sigma_u^2 I)$ analytically generates exact samples from the time-$t$ conditional phase-space tube $p_\xi(a, u \mid t)$ without running an ODE solver during training.
-* Lipman et al.'s Conditional Flow Matching theorem applies directly on $T\mathcal{A}$, guaranteeing that the optimal learned field $f^*$ matches the true joint marginal distribution $p(a, \dot{a} \mid t, h)$ at every timestep $t$.
+* Sampling initial errors independently as $e_0 \sim \mathcal{N}(0, \sigma_a^2 I)$ and $`\dot{e}_0 \sim \mathcal{N}(0, \sigma_u^2 I)`$ analytically generates exact samples from the time-$`t`$ conditional phase-space tube $p_\xi(a, u \mid t)$ without running an ODE solver during training.
+* Lipman et al.'s Conditional Flow Matching theorem applies directly on $T\mathcal{A}$, guaranteeing that the optimal learned field $`f^*`$ matches the true joint marginal distribution $p(a, \dot{a} \mid t, h)$ at every timestep $t$.
 
 
 
@@ -131,13 +149,17 @@ For each demonstration trajectory $\xi$ in the batch:
 
 1. Fit a cubic spline to the discrete sequence and sample $t \sim \mathcal{U}[0.001, 1.0]$.
 2. Evaluate $\xi(t)$, $\dot{\xi}(t)$, and $\ddot{\xi}(t)$ from the spline.
-3. Sample initial errors $e_0 \sim \mathcal{N}(0, \sigma_a^2 I)$ and $\dot{e}_0 \sim \mathcal{N}(0, \sigma_u^2 I)$.
+3. Sample initial errors $e_0 \sim \mathcal{N}(0, \sigma_a^2 I)$ and $`\dot{e}_0 \sim \mathcal{N}(0, \sigma_u^2 I)`$.
 4. Propagate them analytically to time $t$ via $\Phi(t)$:
 
-$$e(t) = e^{-\omega t}\big((1 + \omega t) e_0 + t \dot{e}_0\big)$$
+```math
+e(t) = e^{-\omega t}\big((1 + \omega t) e_0 + t \dot{e}_0\big)
+```
 
 
-$$\dot{e}(t) = e^{-\omega t}\big(-\omega^2 t e_0 + (1 - \omega t) \dot{e}_0\big)$$
+```math
+\dot{e}(t) = e^{-\omega t}\big(-\omega^2 t e_0 + (1 - \omega t) \dot{e}_0\big)
+```
 
 
 5. Construct perturbed phase-space inputs and the PD-stabilized target acceleration:
@@ -150,7 +172,9 @@ $$f_{\text{target}} = \ddot{\xi}(t) - \omega^2 e(t) - 2\omega \dot{e}(t)$$
 
 6. Feed the concatenated phase-space vector $[a, u]$ (channel dimension `2 * action_dim`) into the network and minimize:
 
-$$\mathcal{L}_{\text{CFM-2nd}} = \left\Vert{} f_\theta(a, u, t \mid h) - f_{\text{target}} \right\Vert{}_2^2$$
+```math
+\mathcal{L}_{\text{CFM-2nd}} = \left\Vert{} f_\theta(a, u, t \mid h) - f_{\text{target}} \right\Vert{}_2^2
+```
 
 
 
@@ -158,10 +182,12 @@ $$\mathcal{L}_{\text{CFM-2nd}} = \left\Vert{} f_\theta(a, u, t \mid h) - f_{\tex
 
 At inference time, maintain both the current action $a_n$ and velocity $u_n$:
 
-* **Initialization:** At episode start ($t = 0$), set $a_0$ to the initial action/state and $u_0 = 0$ (or estimate $u_0$ from the finite difference of initial proprioceptive states). Between consecutive chunks, initialize $u_0$ from the final integrated velocity $u_{\text{prev}}$ (or the measured velocity $(a_{\text{last}} - a_{\text{second\_last}}) / \Delta t$).
-* **Coupled RK4 step:** Integrate $(a, u)$ simultaneously as a single vector ODE:
+* **Initialization:** At episode start ($t = 0$), set $a_0$ to the initial action/state and $u_0 = 0$ (or estimate $u_0$ from the finite difference of initial proprioceptive states). Between consecutive chunks, initialize $u_0$ from the final integrated velocity $u_{\text{prev}}$ (or the measured velocity $`(a_{\text{last}} - a_{\text{second\_last}}) / \Delta t`$).
+* **Coupled RK4 step:** Integrate $`(a, u)`$ simultaneously as a single vector ODE:
 
-$$\begin{aligned} k_{1,a} &= u_n, & k_{1,u} &= f_\theta(a_n,\, u_n,\, t_n \mid h) \\ k_{2,a} &= u_n + \tfrac{\Delta t}{2} k_{1,u}, & k_{2,u} &= f_\theta\!\left(a_n + \tfrac{\Delta t}{2} k_{1,a},\; u_n + \tfrac{\Delta t}{2} k_{1,u},\; t_n + \tfrac{\Delta t}{2} \mid h\right) \\ k_{3,a} &= u_n + \tfrac{\Delta t}{2} k_{2,u}, & k_{3,u} &= f_\theta\!\left(a_n + \tfrac{\Delta t}{2} k_{2,a},\; u_n + \tfrac{\Delta t}{2} k_{2,u},\; t_n + \tfrac{\Delta t}{2} \mid h\right) \\ k_{4,a} &= u_n + \Delta t\, k_{3,u}, & k_{4,u} &= f_\theta\!\left(a_n + \Delta t\, k_{3,a},\; u_n + \Delta t\, k_{3,u},\; t_n + \Delta t \mid h\right) \end{aligned}$$
+```math
+\begin{aligned} k_{1,a} &= u_n, & k_{1,u} &= f_\theta(a_n,\, u_n,\, t_n \mid h) \\ k_{2,a} &= u_n + \tfrac{\Delta t}{2} k_{1,u}, & k_{2,u} &= f_\theta\!\left(a_n + \tfrac{\Delta t}{2} k_{1,a},\; u_n + \tfrac{\Delta t}{2} k_{1,u},\; t_n + \tfrac{\Delta t}{2} \mid h\right) \\ k_{3,a} &= u_n + \tfrac{\Delta t}{2} k_{2,u}, & k_{3,u} &= f_\theta\!\left(a_n + \tfrac{\Delta t}{2} k_{2,a},\; u_n + \tfrac{\Delta t}{2} k_{2,u},\; t_n + \tfrac{\Delta t}{2} \mid h\right) \\ k_{4,a} &= u_n + \Delta t\, k_{3,u}, & k_{4,u} &= f_\theta\!\left(a_n + \Delta t\, k_{3,a},\; u_n + \Delta t\, k_{3,u},\; t_n + \Delta t \mid h\right) \end{aligned}
+```
 
 
 $$a_{n+1} = a_n + \frac{\Delta t}{6}(k_{1,a} + 2k_{2,a} + 2k_{3,a} + k_{4,a})$$

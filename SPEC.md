@@ -10,7 +10,7 @@ Standard SFP integrates a first-order ODE in action space:
 
 $$\dot a(t) = v_\theta(a(t), t \mid h)$$
 
-During an open-loop chunk the history $h$ is frozen, so the field depends only on $(a, t)$. By Picard–Lindelöf, integral curves of a smooth first-order ODE cannot cross at the same $(a^*, t^*)$. When two demos intersect (paper §9.1, Fig. 4: "S" and "Ƨ" crossing at $t=0.5$), the learned flow still matches the per-timestep marginals, but it merges or deflects the branches. The result is invalid compositions ("Ɛ" and "3", 0% crossing fidelity). Even the paper's own latent-variable extension in Appendix C (Fig. 5) only recovers 4 modes ("S", "Ƨ", "Ɛ", "3" — 50% crossing fidelity).
+During an open-loop chunk the history $h$ is frozen, so the field depends only on $(a, t)$. By Picard–Lindelöf, integral curves of a smooth first-order ODE cannot cross at the same $`(a^*, t^*)`$. When two demos intersect (paper §9.1, Fig. 4: "S" and "Ƨ" crossing at $t=0.5$), the learned flow still matches the per-timestep marginals, but it merges or deflects the branches. The result is invalid compositions ("Ɛ" and "3", 0% crossing fidelity). Even the paper's own latent-variable extension in Appendix C (Fig. 5) only recovers 4 modes ("S", "Ƨ", "Ɛ", "3" — 50% crossing fidelity).
 
 **Goal:** lift the dynamics into an augmented state space where crossing demos become geometrically disjoint, using two methods:
 
@@ -102,10 +102,10 @@ What the existing RK4 model (`policies/streaming_flow/modeling_streaming_flow.py
 
 ### 3.1 Integrator switch (`flow_utils.py`)
 - Add `sfp_integrator: Literal["euler", "rk2", "rk4"] = "rk4"` so Euler (1 eval/step), RK2/Heun (2 evals/step), and RK4 (4 evals/step) come from the same codebase and map the full accuracy–latency Pareto frontier.
-  - **Euler:** $x_{n+1} = x_n + \Delta t\, k_1$
-  - **RK2 (Heun / explicit trapezoid):** $k_1 = f(x_n, t_n)$, $k_2 = f(x_n + \Delta t\, k_1, t_n + \Delta t)$, $x_{n+1} = x_n + \frac{\Delta t}{2}(k_1 + k_2)$
+  - **Euler:** $`x_{n+1} = x_n + \Delta t\, k_1`$
+  - **RK2 (Heun / explicit trapezoid):** $k_1 = f(x_n, t_n)$, $`k_2 = f(x_n + \Delta t\, k_1, t_n + \Delta t)`$, $x_{n+1} = x_n + \frac{\Delta t}{2}(k_1 + k_2)$
   - **RK4:** classical 4-stage Runge–Kutta.
-- Implement a single generic helper `ode_step(state, t, dt, deriv, integrator) -> (next_state, k1)` supporting either a single `Tensor` (baseline, Method A with fixed buffer) or a `tuple[Tensor, Tensor]` (Method B state $(a, u)$). Returning `k1` preserves `info["first_velocity_mean_abs"]` on `step_idx == 0`.
+- Implement a single generic helper `ode_step(state, t, dt, deriv, integrator) -> (next_state, k1)` supporting either a single `Tensor` (baseline, Method A with fixed buffer) or a `tuple[Tensor, Tensor]` (Method B state $`(a, u)`$). Returning `k1` preserves `info["first_velocity_mean_abs"]` on `step_idx == 0`.
 
 ### 3.2 Method selector
 - Add `sfp_method: Literal["baseline", "history", "phase_space"] = "baseline"`.
@@ -135,7 +135,9 @@ What the existing RK4 model (`policies/streaming_flow/modeling_streaming_flow.py
 ### 4.1 Formulation
 Condition the velocity network on a sliding window of the $m$ most recent actions (default $m=2$):
 
-$$H_a(t) = [a(t-\Delta t),\, a(t-2\Delta t),\, \dots,\, a(t-m\Delta t)] \in \mathcal A^m$$
+```math
+H_a(t) = [a(t-\Delta t),\, a(t-2\Delta t),\, \dots,\, a(t-m\Delta t)] \in \mathcal A^m
+```
 
 $$\frac{da}{dt} = v_\theta(a(t), H_a(t), t \mid h)$$
 
@@ -149,7 +151,7 @@ Optional representation: relative displacements $\Delta a_i(t) = a(t) - a(t-i\De
 | `sfp_history_dt` | `float \| None = None` | $\Delta t$ for lags. **`None` ⇒ use `_integration_dt()`**, so training lags match inference buffer spacing |
 | `sfp_history_repr` | `"absolute" \| "relative" \| "both" = "absolute"` | raw $a(t-i\Delta t)$, $\Delta a_i$, or both |
 | `sfp_history_cond_mode` | `"dynamic" \| "static" = "dynamic"` | `"dynamic"` = channel concat into UNet input (default); `"static"` = concat into `global_cond` for Ablation A-6 |
-| `sfp_history_noise_scale` | `float = 0.75` | $\sigma_{\text{hist}} = \text{scale}\cdot\sigma_0$, swept over $\{0, 0.5, 0.75, 1.0\}$ |
+| `sfp_history_noise_scale` | `float = 0.75` | $\sigma_{\text{hist}} = \text{scale}\cdot\sigma_0$, swept over $`\{0, 0.5, 0.75, 1.0\}`$ |
 | `sfp_history_noise_decay` | `bool = False` | if `True`, scale history noise by $e^{-k t_i}$ to match the tube decay (ablation if constant $\sigma_{\text{hist}}$ drowns out `relative` deltas at high $k$) |
 | `sfp_history_dropout_p` | `float = 0.1` | $p_{\text{drop}} \in [0.1, 0.2]$ |
 | `sfp_history_dropout_mode` | `"copy_current" \| "zeros" = "copy_current"` | replacement on dropout (see order of operations in §4.3) |
@@ -162,7 +164,7 @@ Optional representation: relative displacements $\Delta a_i(t) = a(t) - a(t-i\De
 - In LeRobot, when `sfp_method == "history"` and `sfp_history_use_past_actions=True` and `sfp_history_len > 0`:
   - Extend `StreamingFlowConfig.action_delta_indices` backward by `m = sfp_history_len` steps (i.e. prepend `m` earlier indices before the existing start index).
   - `start_idx` shifts by `+m` so `trajectory = batch[ACTION][:, start_idx:, :]` still has length `chunk_size` and `_integration_dt()` is **unchanged**.
-  - `batch[ACTION]` now covers time $t \in [-m\Delta t,\, 1]$ uniformly at spacing $\Delta t = \text{\_integration\_dt()}$.
+  - `batch[ACTION]` now covers time $`t \in [-m\Delta t,\, 1]`$ uniformly at spacing $\Delta t$ = `_integration_dt()`.
   - At episode start, LeRobot's dataset already repeats the first action for negative delta indices (`action_is_pad=True` on those pre-chunk slots), which **naturally matches** episode-start left-padding at inference! Therefore, compute the padding loss mask `valid_mask` only on the future slice `batch["action_is_pad"][:, start_idx:]` (do **not** drop episode-start chunks because pre-chunk indices are padded).
 - When pre-chunk actions are unavailable (e.g. `sfp_history_use_past_actions=False` or standalone single-chunk Toy dataset), fall back cleanly to clamping $t_i = \max(0, t - i\Delta t)$ on `trajectory`.
 
@@ -210,7 +212,7 @@ Optional representation: relative displacements $\Delta a_i(t) = a(t) - a(t-i\De
 - **Per integration step** `step_idx` ($t_n = n\Delta t$): hold $B_n$ **fixed** during all stages of the integrator (`euler` / `rk2` / `rk4`) and integrate only $a_n$:
   - For RK4:
     $$k_1 = v_\theta(a_n, B_n, t_n\mid h),\quad k_2 = v_\theta(a_n+\tfrac{\Delta t}{2}k_1, B_n, t_n+\tfrac{\Delta t}{2}\mid h)$$
-    $$k_3 = v_\theta(a_n+\tfrac{\Delta t}{2}k_2, B_n, t_n+\tfrac{\Delta t}{2}\mid h),\quad k_4 = v_\theta(a_n+\Delta t\,k_3, B_n, t_n+\Delta t\mid h)$$
+    $`\displaystyle k_3 = v_\theta(a_n+\tfrac{\Delta t}{2}k_2, B_n, t_n+\tfrac{\Delta t}{2}\mid h),\quad k_4 = v_\theta(a_n+\Delta t\,k_3, B_n, t_n+\Delta t\mid h)`$
     $$a_{n+1} = a_n + \tfrac{\Delta t}{6}(k_1+2k_2+2k_3+k_4)$$
   - For `relative`/`both`, compute $\Delta a_i$ from the **stage input** $a$ (e.g. $a_n + \tfrac{\Delta t}{2}k_1$) minus the fixed buffer entries $B_n$.
   - After computing $a_{n+1}$, shift $B_{n+1} = [a_n, a_{n-1}, \dots, a_{n-m+1}]$, append $a_{n+1}$ to the chunk, and continue.
@@ -230,11 +232,13 @@ Optional representation: relative displacements $\Delta a_i(t) = a(t) - a(t-i\De
 ## 5. Method B — 2nd-Order Phase-Space Flow (PD-Stabilized Acceleration Flow)
 
 ### 5.1 Formulation
-Phase-space state $x(t) = [a(t);\, u(t)]$ with $u=\dot a$. The network $f_\theta$ learns an **acceleration field**:
+Phase-space state $`x(t) = [a(t);\, u(t)]`$ with $u=\dot a$. The network $f_\theta$ learns an **acceleration field**:
 
-$$\frac{d}{dt}\begin{bmatrix}a\\u\end{bmatrix} = \begin{bmatrix}u\\ f_\theta(a,u,t\mid h)\end{bmatrix}$$
+```math
+\frac{d}{dt}\begin{bmatrix}a\\u\end{bmatrix} = \begin{bmatrix}u\\ f_\theta(a,u,t\mid h)\end{bmatrix}
+```
 
-Crossing demos with $\xi_1(t^*)=\xi_2(t^*)$ but $\dot\xi_1(t^*)\neq\dot\xi_2(t^*)$ are disjoint in $T\mathcal A$. ODE uniqueness is preserved and streaming is retained.
+Crossing demos with $`\xi_1(t^*)=\xi_2(t^*)`$ but $`\dot\xi_1(t^*)\neq\dot\xi_2(t^*)`$ are disjoint in $T\mathcal A$. ODE uniqueness is preserved and streaming is retained.
 
 ### 5.2 PD-stabilized conditional flow (exact closed-form marginals)
 Conditional field:
@@ -245,15 +249,17 @@ Error dynamics: $\ddot e + k_d\dot e + k_p e = 0$.
 
 **Critical damping** $k_p=\omega^2$, $k_d=2\omega$ gives the transition matrix:
 
-$$\begin{bmatrix}e(t)\\\dot e(t)\end{bmatrix} = \Phi(t)\begin{bmatrix}e_0\\\dot e_0\end{bmatrix},\qquad \Phi(t) = e^{-\omega t}\begin{bmatrix}(1+\omega t)I & tI\\ -\omega^2 t I & (1-\omega t)I\end{bmatrix}$$
+```math
+\begin{bmatrix}e(t)\\\dot e(t)\end{bmatrix} = \Phi(t)\begin{bmatrix}e_0\\\dot e_0\end{bmatrix},\qquad \Phi(t) = e^{-\omega t}\begin{bmatrix}(1+\omega t)I & tI\\ -\omega^2 t I & (1-\omega t)I\end{bmatrix}
+```
 
-$\Phi(t)$ is invertible ($\det = e^{-2\omega t} > 0$). Sampling $e_0\sim\mathcal N(0,\sigma_a^2 I)$ and $\dot e_0\sim\mathcal N(0,\sigma_u^2 I)$ gives exact samples of $p_\xi(a,u\mid t)$ without an ODE solver. Lipman et al.'s CFM theorem applies on $T\mathcal A$, guaranteeing $f^*$ matches $p(a,\dot a\mid t,h)$ at every $t$.
+$\Phi(t)$ is invertible ($\det = e^{-2\omega t} > 0$). Sampling $e_0\sim\mathcal N(0,\sigma_a^2 I)$ and $\dot e_0\sim\mathcal N(0,\sigma_u^2 I)$ gives exact samples of $p_\xi(a,u\mid t)$ without an ODE solver. Lipman et al.'s CFM theorem applies on $T\mathcal A$, guaranteeing $`f^*`$ matches $p(a,\dot a\mid t,h)$ at every $t$.
 
 Config fields (locked defaults):
 
 | Field | Default | Meaning |
 |---|---|---|
-| `sfp_pd_omega` | `float = sfp_k` (toy: `5.0`) | natural frequency $\omega$; sweep $\{0.5, 1, 2\}\times$ default |
+| `sfp_pd_omega` | `float = sfp_k` (toy: `5.0`) | natural frequency $\omega$; sweep $`\{0.5, 1, 2\}\times`$ default |
 | `sfp_sigma_a` | `float = sfp_sigma0` (toy: `0.08`) | initial position-error std |
 | `sfp_sigma_u` | `float = sfp_sigma_a * sfp_pd_omega` (toy: `0.4`) | initial velocity-error std (matched timescale to $\sigma_a$) |
 | `sfp_velocity_scale` | `float \| "auto" = "auto"` | divide input $u$ by $s_u$ before network entry (`"auto"` = std of $\dot\xi$ on training set; stored as buffer in `velocity_model`) |
@@ -275,10 +281,10 @@ For each demo $\xi$:
 2. Evaluate $\xi(t), \dot\xi(t), \ddot\xi(t)$.
 3. Sample $e_0\sim\mathcal N(0,\sigma_a^2 I)$ and $\dot e_0\sim\mathcal N(0,\sigma_u^2 I)$.
 4. Propagate analytically:
-   $$e(t) = e^{-\omega t}\big((1+\omega t)e_0 + t\dot e_0\big),\qquad \dot e(t) = e^{-\omega t}\big(-\omega^2 t\, e_0 + (1-\omega t)\dot e_0\big)$$
+   $`\displaystyle e(t) = e^{-\omega t}\big((1+\omega t)e_0 + t\dot e_0\big),\qquad \dot e(t) = e^{-\omega t}\big(-\omega^2 t\, e_0 + (1-\omega t)\dot e_0\big)`$
 5. Perturbed phase-space state and PD-stabilized target acceleration:
    $$a = \xi(t)+e(t),\quad u = \dot\xi(t)+\dot e(t),\quad f_{\text{target}} = \ddot\xi(t) - \omega^2 e(t) - 2\omega\dot e(t)$$
-6. Feed normalized input $[a,\, u / s_u]$ (channel dim `2 * action_dim`) to the network $\tilde f_\theta$ and minimize scaled MSE:
+6. Feed normalized input $`[a,\, u / s_u]`$ (channel dim `2 * action_dim`) to the network $\tilde f_\theta$ and minimize scaled MSE:
    $$\mathcal L_{\text{CFM-2nd}} = \left\lVert \tilde f_\theta(a, u / s_u, t \mid h) - f_{\text{target}} / s_f \right\rVert_2^2$$
    At inference, physical acceleration is $f_\theta(a, u, t\mid h) = s_f \cdot \tilde f_\theta(a, u/s_u, t\mid h)$.
 
@@ -287,15 +293,15 @@ Implement steps 3–5 in `flow_utils.py` as `sample_pd_cfm_inputs_and_targets(xi
 ### 5.5 Inference with coupled RK4 (or RK2/Euler)
 - **Initialization (LeRobot / receding horizon):**
   - Episode start ($t=0$): $a_0$ = initial action/state; $u_0 = 0$ (`"zero"`) or finite difference of initial states (`"finite_diff"`).
-  - Between chunks: $u_0 = u_{\text{prev}}$ (integrated velocity corresponding to the last *executed* action) or measured $(a_{\text{last}} - a_{\text{second\_last}})/\Delta t$.
+  - Between chunks: $u_0 = u_{\text{prev}}$ (integrated velocity corresponding to the last *executed* action) or measured $`(a_{\text{last}} - a_{\text{second\_last}})/\Delta t`$.
   - Store `_prev_velocity_state` alongside `_prev_action_state`. Maintain a parallel velocity queue in `select_action` so `_prev_velocity_state` advances step-by-step in lockstep with `select_action` (and slice at `execution_horizon - 1` in `predict_action_chunk`).
-- **Coupled RK4 step** on $(a, u)$ via `ode_step`:
-  $$\begin{aligned}
+- **Coupled RK4 step** on $`(a, u)`$ via `ode_step`:
+  $`\displaystyle \begin{aligned}
   k_{1,a}&=u_n, & k_{1,u}&=f_\theta(a_n,u_n,t_n)\\
   k_{2,a}&=u_n+\tfrac{\Delta t}{2}k_{1,u}, & k_{2,u}&=f_\theta(a_n+\tfrac{\Delta t}{2}k_{1,a},\,u_n+\tfrac{\Delta t}{2}k_{1,u},\,t_n+\tfrac{\Delta t}{2})\\
   k_{3,a}&=u_n+\tfrac{\Delta t}{2}k_{2,u}, & k_{3,u}&=f_\theta(a_n+\tfrac{\Delta t}{2}k_{2,a},\,u_n+\tfrac{\Delta t}{2}k_{2,u},\,t_n+\tfrac{\Delta t}{2})\\
   k_{4,a}&=u_n+\Delta t\,k_{3,u}, & k_{4,u}&=f_\theta(a_n+\Delta t\,k_{3,a},\,u_n+\Delta t\,k_{3,u},\,t_n+\Delta t)
-  \end{aligned}$$
+  \end{aligned}`$
   $$a_{n+1}=a_n+\tfrac{\Delta t}{6}(k_{1,a}+2k_{2,a}+2k_{3,a}+k_{4,a}),\qquad u_{n+1}=u_n+\tfrac{\Delta t}{6}(k_{1,u}+2k_{2,u}+2k_{3,u}+k_{4,u})$$
 - Each $a_{n+1}$ is streamed as soon as its step completes.
 - **Toy initialization rules (eliminating OOD $u_0$):**
@@ -305,10 +311,10 @@ Implement steps 3–5 in `flow_utils.py` as `sample_pd_cfm_inputs_and_targets(xi
 
 ### 5.6 Tests (`tests/test_phase_space.py`)
 - $\Phi(0) = I$.
-- $\Phi(t)$ matches `torch.matrix_exp` of $\begin{bmatrix}0&1\\-\omega^2&-2\omega\end{bmatrix}t$.
+- $\Phi(t)$ matches `torch.matrix_exp` of $`\begin{bmatrix}0&1\\-\omega^2&-2\omega\end{bmatrix}t`$.
 - Closed-form $(e,\dot e)$ satisfies $\ddot e + 2\omega\dot e + \omega^2 e = 0$ (finite differences).
 - With $f_\theta := f_\xi$ (oracle) on a cubic-spline trajectory, coupled RK4 from $(\xi(0), \dot\xi(0))$ tracks $\xi$ to integration error.
-- Empirical covariance of sampled $(e(t),\dot e(t))$ matches $\Phi\,\mathrm{diag}(\sigma_a^2,\sigma_u^2)\,\Phi^\top$.
+- Empirical covariance of sampled $(e(t),\dot e(t))$ matches $`\Phi\,\mathrm{diag}(\sigma_a^2,\sigma_u^2)\,\Phi^\top`$.
 - Velocity/acceleration scaling round-trips cleanly (`s_u`, `s_f` != 1.0).
 
 ---
@@ -322,13 +328,13 @@ Implement steps 3–5 in `flow_utils.py` as `sample_pd_cfm_inputs_and_targets(xi
 - **T1-sin — Exact paper Fig. 4 sine curves (secondary check):** $\xi_\pm(t) = \pm\sin(2\pi t)$, $L=33$, crossing at $t=0.5$ with velocities $\mp 2\pi$ (and start velocities $\pm 2\pi$; see §5.5 for Method B's $t=0$ velocity mixture).
 - **T2 — 2D X-crossing:** $\xi_1(t) = (-1+2t, -1+2t)$ and $\xi_2(t) = (-1+2t, 1-2t)$, $L=33$, crossing at $(0,0)$ at $t=0.5$. Distinct starts make the crossing the *only* ambiguity; baseline is expected to bounce (`>`/`<`).
 - **T3 (optional) — 2D curved crossing:** two smooth 2D curves crossing with non-collinear velocities.
-- **Jitter ablation:** add i.i.d. Gaussian noise ($\sigma_{\text{jitter}} \in \{0.01, 0.03\}$) to knots on T1/T2 to test Method B with vs. without Savitzky–Golay smoothing against Method A.
+- **Jitter ablation:** add i.i.d. Gaussian noise ($`\sigma_{\text{jitter}} \in \{0.01, 0.03\}`$) to knots on T1/T2 to test Method B with vs. without Savitzky–Golay smoothing against Method A.
 
 ### 6.2 Models, defaults, and evaluation protocol
 - **Shared MLP backbone:** state features + sinusoidal time embedding (dim 64), 3×256 hidden layers, Mish activation, output dim $D_a$.
 - **Variants:**
   - **baseline** (1st-order SFP; must reproduce Ɛ/3);
-  - **Method A** ($m\in\{1, 2, 3\}$, `absolute` / `relative` / `both`);
+  - **Method A** ($`m\in\{1, 2, 3\}`$, `absolute` / `relative` / `both`);
   - **Method B** (PD phase-space, `not-a-knot` spline, auto $s_u, s_f$);
   - *(optional reference)* **App. C latent-variable SFP** (expected ~0.5 crossing fidelity, reproducing paper Fig. 5).
 - **Default Toy hyperparameters:** $L=33$, $\Delta t = 1/32$, $k = 5.0$, $\sigma_0 = 0.08$; Method A: $m=2$, $\sigma_{\text{hist}} = 0.75\sigma_0$, $p_{\text{drop}}=0.1$; Method B: $\omega = 5.0$, $\sigma_a = 0.08$, $\sigma_u = 0.4$; AdamW (`lr=1e-3`, cosine decay), batch size `256`, `5000` steps, `N_eval = 500` sampled rollouts per run, `>= 3` seeds.
@@ -337,16 +343,16 @@ Implement steps 3–5 in `flow_utils.py` as `sample_pd_cfm_inputs_and_targets(xi
 
 ### 6.3 Metrics
 1. **Crossing fidelity (primary).**
-   - **T1 / T1-sin:** fraction of sampled trajectories that (i) switch sign between the first half ($\mathrm{sign}(\mathrm{mean}_{t\in[0.15, 0.35]} a(t))$) and second half ($\mathrm{sign}(\mathrm{mean}_{t\in[0.65, 0.85]} a(t))$), **and** (ii) stay within RMSE $\le 0.35$ of the matching ground-truth demo (preventing diverging/oscillating trajectories from scoring 1.0). Demos score 1.0, Ɛ/3 score 0.0.
+   - **T1 / T1-sin:** fraction of sampled trajectories that (i) switch sign between the first half ($`\mathrm{sign}(\mathrm{mean}_{t\in[0.15, 0.35]} a(t))`$) and second half ($`\mathrm{sign}(\mathrm{mean}_{t\in[0.65, 0.85]} a(t))`$), **and** (ii) stay within RMSE $\le 0.35$ of the matching ground-truth demo (preventing diverging/oscillating trajectories from scoring 1.0). Demos score 1.0, Ɛ/3 score 0.0.
    - **T2:** fraction starting near $(-1, \pm 1)$ that ends within radius $0.35$ of the diagonal-opposite corner $(1, \mp 1)$ while staying within RMSE $\le 0.35$ of its demo.
 2. **Nearest-demo distance.** Mean L2 (and DTW) from each sample to its nearest ground-truth demo, plus fraction within tube radius $3\sigma_0$.
-3. **Marginal match.** Mean per-$t$ Wasserstein-1 between sampled $a(t)$ and the **clean demo marginal** $\frac{1}{2}\delta_{\xi_1(t)} + \frac{1}{2}\delta_{\xi_2(t)}$ averaged over $t \in [0, 1]$ (1D W1 for T1; Sliced W1 / per-dim W1 for 2D T2). This gives an apples-to-apples comparison across methods despite Method B having a different analytical tube variance $e^{-2\omega t}[(1+\omega t)^2\sigma_a^2 + t^2\sigma_u^2]$. (Also log analytical-tube W1 per method as a diagnostic.)
+3. **Marginal match.** Mean per-$`t`$ Wasserstein-1 between sampled $a(t)$ and the **clean demo marginal** $\frac{1}{2}\delta_{\xi_1(t)} + \frac{1}{2}\delta_{\xi_2(t)}$ averaged over $t \in [0, 1]$ (1D W1 for T1; Sliced W1 / per-dim W1 for 2D T2). This gives an apples-to-apples comparison across methods despite Method B having a different analytical tube variance $e^{-2\omega t}[(1+\omega t)^2\sigma_a^2 + t^2\sigma_u^2]$. (Also log analytical-tube W1 per method as a diagnostic.)
 4. **Mode balance.** Fraction assigned to each branch (target 0.5 / 0.5).
 5. **Smoothness.** Mean $\lVert\Delta^2 a\rVert$ (jerk/acceleration-change proxy) and max $|\Delta a / \Delta t|$ jump at $t=0.5$.
 6. **Cost.** Network evaluations per action and wall-clock ms/action (CPU).
 
 ### 6.4 Figures (paper-style, `docs/results/`)
-- For each method (Baseline, A, B): 4-panel figure matching Paper Fig. 4 — demos | learned marginal density | learned field (baseline: $v(a,t)$ streamlines; B: phase portrait $(a, u)$ at $t \in \{0.25, 0.5, 0.75\}$) | sampled trajectories colored by initial half sign.
+- For each method (Baseline, A, B): 4-panel figure matching Paper Fig. 4 — demos | learned marginal density | learned field (baseline: $v(a,t)$ streamlines; B: phase portrait $`(a, u)`$ at $`t \in \{0.25, 0.5, 0.75\}`$) | sampled trajectories colored by initial half sign.
 - Summary bar/table of all metrics across methods and $\ge 3$ seeds, plus the jitter-robustness plot (Method A vs. Method B raw vs. Method B + Savitzky–Golay).
 
 ---
@@ -373,12 +379,12 @@ Implement steps 3–5 in `flow_utils.py` as `sample_pd_cfm_inputs_and_targets(xi
 | A-1-euler | Method A ($m=2$, `absolute`, $\sigma_{\text{hist}}=0.75\sigma_0$, $p_{\text{drop}}=0.1$) | Euler (1) | Tests whether Method A beats B-1 at 1/4 the latency; shares checkpoint with A-1-rk4 |
 | A-1-rk2 | Method A (same checkpoint) | RK2 (2) | Accuracy–latency Pareto point |
 | A-1-rk4 | Method A (same checkpoint) | RK4 (4) | Main Method A run |
-| A-2 | $m\in\{1, 3\}$ | best of {Euler, RK4} | History length ablation |
-| A-3 | $\sigma_{\text{hist}}\in\{0, 0.5, 1.0\}\sigma_0$ | best of {Euler, RK4} | $\sigma_{\text{hist}}=0$ demonstrates causal confusion |
-| A-4 | $p_{\text{drop}}\in\{0, 0.2\}$ | best of {Euler, RK4} | Dropout ablation |
+| A-2 | $`m\in\{1, 3\}`$ | best of {Euler, RK4} | History length ablation |
+| A-3 | $`\sigma_{\text{hist}}\in\{0, 0.5, 1.0\}\sigma_0`$ | best of {Euler, RK4} | $\sigma_{\text{hist}}=0$ demonstrates causal confusion |
+| A-4 | $`p_{\text{drop}}\in\{0, 0.2\}`$ | best of {Euler, RK4} | Dropout ablation |
 | A-5 | `relative`, `both` (+ optional `noise_decay=True`) | best of {Euler, RK4} | Representation ablation |
 | A-6 | `sfp_history_cond_mode="static"` (history in `global_cond`) | best of {Euler, RK4} | Shows within-chunk crossings need dynamic conditioning |
-| B-2 *(stretch)* | Method B on Push-T (raw vs. Savitzky–Golay) | RK4 (4) | Tests noisy-$\ddot\xi$ hypothesis on real teleop data |
+| B-2 *(stretch)* | Method B on Push-T (raw vs. Savitzky–Golay) | RK4 (4) | Tests noisy-$`\ddot\xi`$ hypothesis on real teleop data |
 
 ### 7.3 Results table
 
@@ -404,13 +410,13 @@ Implement steps 3–5 in `flow_utils.py` as `sample_pd_cfm_inputs_and_targets(xi
    - add `pyproject.toml` for standalone CPU `toy/` & `tests/`;
    - copy `configuration_streaming_flow.py` (and `processor_streaming_flow.py` if present) from the LeRobot fork and record exact baseline hyperparameters & metric definition for `rk4_baseline.png`;
    - add `scripts/install_policy.sh`;
-   - implement LeRobot-free `interpolation.py` (linear, cached-$M^{-1}$ cubic spline, pure-PyTorch Savitzky–Golay) and `flow_utils.py` (`euler`/`rk2`/`rk4` generic stepper, CFM & PD-CFM samplers, history buffer helpers);
+   - implement LeRobot-free `interpolation.py` (linear, cached-$`M^{-1}`$ cubic spline, pure-PyTorch Savitzky–Golay) and `flow_utils.py` (`euler`/`rk2`/`rk4` generic stepper, CFM & PD-CFM samplers, history buffer helpers);
    - wire integrator switch, method selector, and state-only fallback into `modeling_streaming_flow.py` (preserving bit-for-bit baseline parity);
    - pass `tests/test_interpolation.py`.
 3. **M2 — Toy benchmark baseline:** datasets T1 (zero-vel S/Ƨ), T1-sin, T2; shared MLP; 1st-order SFP; metrics & 4-panel plots. Reproduce paper Fig. 4 (Ɛ/3, crossing fidelity ≈ 0).
 4. **M3 — Method B on toy:** PD-CFM sampler, auto $(s_u, s_f)$ scaling, coupled RK4, `tests/test_phase_space.py`, sweep of $(\omega, \sigma_u)$ and jitter + Savitzky–Golay ablation. Target crossing fidelity ≥ 0.95 on T1/T2.
 5. **M4 — Method A on toy:** history sampler with noise & dropout, `m+1` rolling buffer inference, `tests/test_history.py`. Compare directly against Baseline and Method B (including jitter ablation).
-6. **M5 — Method A in LeRobot:** config fields, extended `action_delta_indices` (+$m$ past actions), UNet input width (+ A-6 static mode), `compute_loss`, fixed off-by-one `deque(maxlen=m+1)` carry-over across chunks, `test_lerobot_policy.py`. Train A-1 and evaluate `A-1-euler`, `A-1-rk2`, `A-1-rk4` alongside `B-0`/`B-0.5`/`B-1`.
+6. **M5 — Method A in LeRobot:** config fields, extended `action_delta_indices` (+$`m`$ past actions), UNet input width (+ A-6 static mode), `compute_loss`, fixed off-by-one `deque(maxlen=m+1)` carry-over across chunks, `test_lerobot_policy.py`. Train A-1 and evaluate `A-1-euler`, `A-1-rk2`, `A-1-rk4` alongside `B-0`/`B-0.5`/`B-1`.
 7. **M6 — LeRobot ablations:** A-2…A-6 on Push-T.
 8. **M7 *(stretch)* — Method B in LeRobot:** B-2 on Push-T (with and without Savitzky–Golay smoothing).
 9. **M8 — Write-up:** final figures and tables in `docs/results/`, comparison table (overview's final section) filled with measured numbers.
@@ -430,7 +436,7 @@ Implement steps 3–5 in `flow_utils.py` as `sample_pd_cfm_inputs_and_targets(xi
 ## 10. Design decisions (locked)
 
 1. **Method A pre-chunk past actions:** extend `action_delta_indices` by $m$ steps backward in LeRobot (`sfp_history_use_past_actions=True`), shifting `start_idx` by $+m$ and masking loss only on the future chunk `action_is_pad[:, start_idx:]`; fall back to clamping at $0$ when pre-chunk actions are absent (Toy).
-2. **Method A rolling buffer across chunks:** use `deque(maxlen=m + 1)` so `init_action` ($a_0$) is `deque[-1]` and $B_0$ is `[deque[-2], ..., deque[-(m+1)]]` (eliminating duplicate-$a_0$ off-by-one); feed clean buffer at inference (`sfp_history_eval_noise=0.0`).
+2. **Method A rolling buffer across chunks:** use `deque(maxlen=m + 1)` so `init_action` ($a_0$) is `deque[-1]` and $B_0$ is `[deque[-2], ..., deque[-(m+1)]]` (eliminating duplicate-$`a_0`$ off-by-one); feed clean buffer at inference (`sfp_history_eval_noise=0.0`).
 3. **Integrators:** support `euler` (1 eval), `rk2`/Heun (2 evals), and `rk4` (4 evals) on shared checkpoints to capture the full accuracy–latency trade-off.
 4. **Toy T1 primary curve:** zero-start-velocity normalized $\pm\sin(2\pi t)\sin(\pi t)$ so Baseline, Method A, and Method B share an identical unimodal $t=0$ start; keep $\pm\sin(2\pi t)$ (`T1-sin`, bimodal $u_0$ for Method B) as a secondary Fig. 4 parity check.
 5. **Method B scaling & splines:** default to `not-a-knot` cubic splines with cached $M^{-1}$ matmul, $\omega = k$, $\sigma_u = \sigma_a\omega$, and `"auto"` scaling for both input velocity ($s_u$) and target acceleration ($s_f$).

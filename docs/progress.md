@@ -18,7 +18,7 @@ Branch: `m1-m4` (M1–M4 complete; M5 LeRobot Method A implementation, CPU tests
 - [x] `policies/streaming_flow/__init__.py` & `policies/streaming_flow/configuration_streaming_flow.py` (`# RECONSTRUCTED — verify against fork`)
 - [x] `scripts/install_policy.sh <lerobot_root>` (symlink, idempotent, errors clearly if target missing)
 - [x] Baseline bit-for-bit regression fixture captured pre-refactor (`tests/fixtures/baseline_regression.pt`) & test (`tests/test_baseline_regression.py`)
-- [x] `policies/streaming_flow/interpolation.py` (LeRobot-free: unchanged `linearly_interpolate_trajectory`, cached-$M^{-1}$ `cubic_spline_interpolate_trajectory` supporting `natural` & `not-a-knot`, pure-PyTorch `smooth_trajectory`)
+- [x] `policies/streaming_flow/interpolation.py` (LeRobot-free: unchanged `linearly_interpolate_trajectory`, cached-$`M^{-1}`$ `cubic_spline_interpolate_trajectory` supporting `natural` & `not-a-knot`, pure-PyTorch `smooth_trajectory`)
 - [x] `policies/streaming_flow/flow_utils.py` (LeRobot-free: generic `ode_step` with `euler`/`rk2`/`rk4`, `sample_cfm_inputs_and_targets`, `sample_pd_cfm_inputs_and_targets`, `HistoryBuffer` helpers)
 - [x] Wire `sfp_integrator`, `sfp_method` (`"history"` / `"phase_space"` raising `NotImplementedError`), and state-only fallback (`OBS_STATE` if `OBS_IMAGES` absent) into `modeling_streaming_flow.py`
 - [x] `tests/test_interpolation.py` (all SPEC §3.4 checks) passes + baseline regression passes with `torch.equal`
@@ -35,16 +35,16 @@ Branch: `m1-m4` (M1–M4 complete; M5 LeRobot Method A implementation, CPU tests
 ### M3 — Method B (Phase-Space PD-CFM) on Toy (`done`)
 - [x] `toy/methods/phase_space.py` (`sample_pd_cfm_inputs_and_targets`, coupled RK4 via `ode_step`, `sfp_velocity_scale` + `sfp_accel_scale` RMS-floored, §5.5 toy initialization)
 - [x] `tests/test_phase_space.py` (all 6 SPEC §5.6 checks) passes on CPU
-- [x] 9-config sweep: $\omega \in \{0.5, 1, 2\} \times 5.0$ and $\sigma_u \in \{0.5, 1, 2\} \times \sigma_a \omega$ (1 seed each; best `omega=10.0, sigma_u=1.60` gave `fid=1.000, w1=0.0236`)
+- [x] 9-config sweep: $`\omega \in \{0.5, 1, 2\} \times 5.0`$ and $`\sigma_u \in \{0.5, 1, 2\} \times \sigma_a \omega`$ (1 seed each; best `omega=10.0, sigma_u=1.60` gave `fid=1.000, w1=0.0236`)
 - [x] Best Method B rerun with 3 seeds (`[0, 1, 2]`) on T1, T2, T1-sin (same budget, batch size, LR as M2)
 - [x] Acceptance check PASSED: T1 crossing fidelity `1.0000 +/- 0.0000` (W1 `0.0297` = 0.46× baseline); T2 crossing fidelity `1.0000 +/- 0.0000` (W1 `0.0335` = 0.48× baseline)
-- [x] Integrator (Euler/RK2/RK4) & jitter ($\sigma_{\text{jitter}} \in \{0.01, 0.03\}$, raw vs Savitzky–Golay) ablations completed
+- [x] Integrator (Euler/RK2/RK4) & jitter ($`\sigma_{\text{jitter}} \in \{0.01, 0.03\}`$, raw vs Savitzky–Golay) ablations completed
 - [x] Figures saved to `docs/results/toy_phase_space_T1.png`, `docs/results/toy_phase_space_T2.png`, and `docs/results/toy_phase_space_T1_sin.png`
 
 ### M4 — Method A (Dynamic Action History Conditioning) on Toy (`done`)
 - [x] `toy/methods/history.py` (lags `dt = 1/(L-1)`, $\sigma_{\text{hist}} = 0.75\sigma_0$, dropout $p=0.1$ `copy_current`, clamping at $t_i < 0$, rolling buffer fixed across 4 RK4 stages, clean buffer at inference)
 - [x] `tests/test_history.py` (all toy-applicable SPEC §4.6 checks) passes on CPU
-- [x] Variants sweep: $m \in \{1, 2, 3\} \times \{\text{absolute}, \text{relative}\}$ on T1 & T2 (best: `m=3, relative`)
+- [x] Variants sweep: $`m \in \{1, 2, 3\} \times \{\text{absolute}, \text{relative}\}`$ on T1 & T2 (best: `m=3, relative`)
 - [x] Best Method A rerun with 3 seeds (`[0, 1, 2]`) on T1, T2, T1-sin (same budget, batch size, LR as M2/M3)
 - [x] Acceptance check PASSED: T1 crossing fidelity `0.9967 +/- 0.0025` (W1 `0.0645` = 1.00× baseline); T2 crossing fidelity `1.0000 +/- 0.0000` (W1 `0.0500` = 0.71× baseline)
 - [x] Jitter ablation comparison (Baseline vs Method A vs Method B raw vs Method B + Savitzky–Golay) saved to `docs/results/toy_jitter_ablation.png`
