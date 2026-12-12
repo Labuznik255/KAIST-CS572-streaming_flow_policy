@@ -393,13 +393,13 @@ Implement steps 3–5 in `flow_utils.py` as `sample_pd_cfm_inputs_and_targets(xi
 | Paper SFP (Table 5) | 1 | 82.5% / 87.0% | — | 8.8 ms | Reference (Paper GPU) |
 | Initial Euler *(1 ckpt)* | 1 | *verify metric* | 76% *(from slide)* | 10 ms | `docs/results/rk4_baseline.png` |
 | Initial RK4 *(1 ckpt)* | 4 | *verify metric* | 80% *(from slide)* | 38 ms | Same trained model as Initial Euler |
-| B-0 (Euler) | 1 | | | | Full 5-best protocol |
-| B-0.5 (RK2) | 2 | | | | Same ckpt as B-0 |
-| B-1 (RK4) | 4 | | | | Same ckpt as B-0 |
-| A-1-euler | 1 | | | | Same ckpt as A-1-rk4 |
-| A-1-rk2 | 2 | | | | Same ckpt as A-1-rk4 |
-| A-1-rk4 | 4 | | | | |
-| A-2 … A-6 | | | | | |
+| B-0 (Euler) | 1 | 91.86% / 93.67% | 40.50% / 44.00% | 2.21 ms | 4 ckpts (5k–20k), 50 eps, RTX 5090; 20k: 93.47% / 44.00% |
+| B-0.5 (RK2) | 2 | 89.23% / 92.70% | 43.50% / 48.00% | 4.22 ms | Same ckpt as B-0; 20k: 85.20% / 46.00% |
+| B-1 (RK4) | 4 | 88.44% / 89.96% | 35.50% / 40.00% | 8.25 ms | Same ckpt as B-0; 20k: 89.27% / 40.00% |
+| A-1-euler | 1 | 90.08% / 94.15% | 35.00% / 50.00% | 2.22 ms | Highest peak cov (15k) & 20k suc (50.00%); 20k: 91.75% / 50.00% |
+| A-1-rk2 | 2 | 87.62% / 93.41% | 26.00% / 38.00% | 4.23 ms | Same ckpt as A-1-euler; 20k: 93.41% / 38.00% |
+| A-1-rk4 | 4 | 86.81% / 92.56% | 30.00% / 46.00% | 8.24 ms | Same ckpt as A-1-euler; 20k: 92.56% / 46.00% |
+| A-2 … A-6 | 4 | 88.39% (`A-5-rel` 5k) / 72.19% (`A-3-n0` 5k) | 12.00% / 12.00% *(5k)* | — | Preliminary in-training 5k RK4 evals (`A-1` 5k: 82.23% / 10.00%); full 20k M6 ablations deferred (see `docs/results/pusht_comparison.md`) |
 
 ---
 
